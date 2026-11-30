@@ -187,6 +187,18 @@ public class ApiService {
     audit("Motovehículos", "INGRESAR", e.patente + " -> " + section.label());
     return moto(e);
   }
+  public MotorcycleResponse sacarMotoDelTaller(UUID id) {
+    Motovehiculo e = db.getForUpdate(Motovehiculo.class, id);
+    if (!e.activo || e.deletedAt != null) throw new BusinessException(409, "La moto está inactiva");
+    if (e.seccion != MotoSection.TALLER || !e.ingresada || e.estadoOperativo != MotoState.INGRESADA_TALLER) throw new BusinessException(409, "Solo se puede sacar del Taller una moto en estado Ingresada Taller");
+    assertNoOpenWorkshopRecords(e.id);
+    e.seccion = null;
+    e.ingresada = false;
+    e.estadoOperativo = MotoState.DISPONIBLE;
+    touch(e);
+    audit("Motovehículos", "ANULAR INGRESO", "Motovehiculo", e.id, "Ingresada Taller", "Disponible", "Ingreso a Taller corregido por error", e.patente + " · Ingresada Taller -> Disponible");
+    return moto(e);
+  }
   public MotorcycleResponse cambiarCircuito(UUID id, CircuitChangeRequest r) {
     if (r.motivo() == null || r.motivo().isBlank()) throw new BusinessException(400, "El motivo del cambio de circuito es obligatorio");
     Motovehiculo moto = db.getForUpdate(Motovehiculo.class, id);
