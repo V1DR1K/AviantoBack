@@ -232,7 +232,7 @@ public class ApiService {
   private void assertNoOpenWorkshopRecords(UUID motoId) {
     if (db.count("select count(f) from Ficha f where f.motovehiculo.id=:moto and f.deletedAt is null and f.estado not in (com.avianto.back.FichaState.ENTREGADA, com.avianto.back.FichaState.CANCELADA)", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene una ficha de Taller abierta");
     if (db.count("select count(r) from RepuestoPedido r where r.motovehiculo.id=:moto and r.deletedAt is null and r.estado <> com.avianto.back.RepuestoPedidoState.CANCELADO", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene pedidos de repuestos activos");
-    if (db.count("select count(p) from Pago p where p.ficha.motovehiculo.id=:moto and p.ficha.estado not in (com.avianto.back.FichaState.ENTREGADA, com.avianto.back.FichaState.CANCELADA) and p.anuladoAt is null", Map.of("moto", motoId)) > 0 || db.count("select count(p) from Pago p where p.repuestoPedido.motovehiculo.id=:moto and p.repuestoPedido.estado not in (com.avianto.back.RepuestoPedidoState.COMPLETADO, com.avianto.back.RepuestoPedidoState.CANCELADO) and p.anuladoAt is null", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene pagos registrados en operaciones abiertas");
+    if (db.count("select count(p) from Pago p where p.ficha.motovehiculo.id=:moto and p.ficha.deletedAt is null and p.ficha.estado not in (com.avianto.back.FichaState.ENTREGADA, com.avianto.back.FichaState.CANCELADA) and p.anuladoAt is null", Map.of("moto", motoId)) > 0 || db.count("select count(p) from Pago p where p.repuestoPedido.motovehiculo.id=:moto and p.repuestoPedido.estado not in (com.avianto.back.RepuestoPedidoState.COMPLETADO, com.avianto.back.RepuestoPedidoState.CANCELADO) and p.anuladoAt is null", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene pagos registrados en operaciones abiertas");
   }
   public MotorcycleResponse completarVenta(UUID id) {
     VentaFicha venta = db.one("select e from VentaFicha e where e.motovehiculo.id=:moto and e.deletedAt is null and e.canceladaAt is null and e.finalizadaAt is null order by e.createdAt desc", VentaFicha.class, Map.of("moto", id));
@@ -572,12 +572,14 @@ PropietarioMoto o = propietarioActual(m.id);
   // ---------- Fichas ----------
   public PageResponse<FichaResponse> fichas(String q, UUID clienteId, UUID motoId, String patente, String estado, String estadoPago, LocalDate desde, LocalDate hasta, boolean deleted, int page, int size, String sort, String dir) {
     Map<String,Object> ps = p();
-    String w = " where 1=1" + active(deleted);
+    boolean onlyDeleted = estado != null && "Eliminadas".equalsIgnoreCase(estado.trim());
+    String w = " where 1=1" + active(deleted || onlyDeleted);
     if (q != null && !q.isBlank()) { w += " and (" + SearchNormalizer.jpql("e.numero") + " like :q or " + SearchNormalizer.jpql("e.cliente.nombre") + " like :q)"; ps.put("q", SearchNormalizer.likePattern(q)); }
     if (clienteId != null) { w += " and e.cliente.id=:c"; ps.put("c", clienteId); }
     if (motoId != null) { w += " and e.motovehiculo.id=:m"; ps.put("m", motoId); }
     if (patente != null && !patente.isBlank()) { w += " and " + SearchNormalizer.jpql("e.motovehiculo.patente") + " like :pat"; ps.put("pat", SearchNormalizer.likePattern(patente)); }
-    if (estado != null && !estado.isBlank()) { w += " and e.estado=:s"; ps.put("s", FichaState.of(estado)); }
+    if (onlyDeleted) w += " and e.deletedAt is not null";
+    else if (estado != null && !estado.isBlank()) { w += " and e.estado=:s"; ps.put("s", FichaState.of(estado)); }
     if (estadoPago != null && !estadoPago.isBlank()) { w += " and e.estadoPago=:pag"; ps.put("pag", PagoState.of(estadoPago)); }
     if (desde != null) { w += " and e.fechaIngreso>=:desde"; ps.put("desde", desde); }
     if (hasta != null) { w += " and e.fechaIngreso<=:hasta"; ps.put("hasta", hasta); }
@@ -601,9 +603,38 @@ PropietarioMoto o = propietarioActual(m.id);
     return ficha(e);
   }
   public FichaResponse updateFicha(UUID id, FichaRequest r) { Ficha e = db.getForUpdate(Ficha.class, id); assertEditable(e); if (!e.cliente.id.equals(r.clienteId()) || !e.motovehiculo.id.equals(r.motoId())) throw new BusinessException(409, "El cliente y la moto de una ficha existente no pueden cambiarse"); copy(r, e); requireAtLeastOneTrabajo(e); recalcFichaPayment(e); requireTallerIngresada(e.motovehiculo); assertNoOpenFicha(e.motovehiculo.id, e.id); if (e.estado == FichaState.PENDIENTE) e.motovehiculo.estadoOperativo = MotoState.PENDIENTE; audit("Fichas", "EDITAR", e.numero); return ficha(e); }
-  public void deleteFicha(UUID id) { Ficha e = db.getForUpdate(Ficha.class, id); assertWithinEditWindow(e); if (e.estado == FichaState.TERMINADA || e.estado == FichaState.ENTREGADA) throw new BusinessException(409, "No puede eliminarse una ficha finalizada"); assertSinCobros(e.pagos, "La ficha tiene pagos registrados"); syncMotoAfterFichaCancellation(e); deleted(e); audit("Fichas", "ELIMINAR", e.numero); }
+  public void deleteFicha(UUID id) {
+    Ficha e = db.getForUpdate(Ficha.class, id);
+    if (e.deletedAt != null) throw new BusinessException(409, "La ficha ya está eliminada");
+    if (fichaOperativaEnTaller(e.estado)) syncMotoAfterFichaCancellation(e);
+    deleted(e);
+    audit("Fichas", "ELIMINAR", e.numero);
+  }
+  public void restoreFicha(UUID id) {
+    Ficha e = db.getForUpdate(Ficha.class, id);
+    if (e.deletedAt == null) throw new BusinessException(409, "La ficha no está eliminada");
+    Motovehiculo moto = db.getForUpdate(Motovehiculo.class, e.motovehiculo.id);
+    boolean reabreTaller = fichaOperativaEnTaller(e.estado);
+    if (reabreTaller) {
+      if (moto.deletedAt != null || !moto.activo) throw new BusinessException(409, "No puede recuperarse la ficha porque la moto está eliminada o inactiva");
+      if (moto.seccion != MotoSection.TALLER || moto.ingresada || moto.estadoOperativo != MotoState.ENTREGADA) {
+        throw new BusinessException(409, "No puede recuperarse la ficha porque la moto ya cambió de circuito o estado");
+      }
+    }
+    e.deletedAt = null;
+    e.deletedBy = null;
+    if (reabreTaller) {
+      assertNoOpenFicha(moto.id, e.id);
+      moto.ingresada = true;
+      moto.estadoOperativo = motoStateForFicha(e.estado);
+      touch(moto);
+    }
+    audit("Fichas", "RESTAURAR", e.numero);
+  }
   public FichaResponse fichaState(UUID id, StateRequest r) {
-    Ficha e = db.get(Ficha.class, id); FichaState before = e.estado; FichaState next = FichaState.of(r.estado());
+    Ficha e = db.get(Ficha.class, id);
+    assertNotDeleted(e);
+    FichaState before = e.estado; FichaState next = FichaState.of(r.estado());
     if (next == FichaState.CANCELADA && e.estado != FichaState.TERMINADA && e.estado != FichaState.ENTREGADA && e.estado != FichaState.CANCELADA) { assertSinCobros(e.pagos, "La ficha tiene pagos registrados"); e.estado = next; syncMotoAfterFichaCancellation(e); }
     else if (e.estado == FichaState.PENDIENTE && next == FichaState.EN_PROCESO && !e.trabajos.isEmpty()) { e.estado = next; e.motovehiculo.estadoOperativo = MotoState.EN_PROCESO; }
     else if (e.estado == FichaState.EN_PROCESO && next == FichaState.REVISION) {
@@ -617,6 +648,7 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   public FichaResponse entregarFicha(UUID id) {
     Ficha e = db.get(Ficha.class, id);
+    assertNotDeleted(e);
     if (e.estado != FichaState.TERMINADA) throw new BusinessException(409, "La ficha debe estar terminada para entregar la moto");
     e.estado = FichaState.ENTREGADA;
     if (e.fechaEntregaReal == null) e.fechaEntregaReal = today();
@@ -628,6 +660,7 @@ PropietarioMoto o = propietarioActual(m.id);
   public List<PagoResponse> fichaPagos(UUID id) { return pagos(db.get(Ficha.class, id).pagos); }
   public PagoResponse registrarFichaPago(UUID id, PagoRegistroRequest r) {
     Ficha e = db.getForUpdate(Ficha.class, id);
+    assertNotDeleted(e);
     if (e.estado == FichaState.CANCELADA) throw new BusinessException(409, "No puede registrarse un pago en una ficha cancelada");
     Pago previous = idempotentPayment(r, e.id, null);
     if (previous != null) return pago(previous);
@@ -636,11 +669,13 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   public PagoResponse anularFichaPago(UUID id, UUID pagoId) {
     Ficha e = db.getForUpdate(Ficha.class, id); Pago pago = pagoDe(e.pagos, pagoId);
+    assertNotDeleted(e);
     anularPago(pago); recalcFichaPayment(e); audit("Fichas", "ANULAR PAGO", "Pago", pago.id, "activo", "anulado", null, e.numero + " " + pago.monto.toPlainString()); return pago(pago);
   }
-  private void assertEditable(Ficha e) { assertNotFinalized(e); assertWithinEditWindow(e); }
+  private void assertEditable(Ficha e) { assertNotDeleted(e); assertNotFinalized(e); assertWithinEditWindow(e); }
+  private void assertNotDeleted(Ficha e) { if (e.deletedAt != null) throw new BusinessException(409, "La ficha está eliminada; recuperala para modificarla"); }
   private void assertNotFinalized(Ficha e) { if (e.estado == FichaState.TERMINADA || e.estado == FichaState.ENTREGADA || e.estado == FichaState.CANCELADA) throw new BusinessException(409, "La ficha ya finalizó"); }
-  private void assertWithinEditWindow(Ficha e) { if (e.fechaCierre == null || !Instant.now().isBefore(e.fechaCierre)) throw new BusinessException(409, "Venció el plazo de 7 días para editar o eliminar esta ficha."); }
+  private void assertWithinEditWindow(Ficha e) { if (e.fechaCierre == null || !Instant.now().isBefore(e.fechaCierre)) throw new BusinessException(409, "Venció el plazo de 7 días para editar esta ficha."); }
   private void copy(FichaRequest r, Ficha e) {
     Cliente c = db.get(Cliente.class, r.clienteId());
     Motovehiculo m = db.get(Motovehiculo.class, r.motoId());
@@ -752,13 +787,15 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   private void requireAtLeastOneTrabajo(Ficha ficha) { if (ficha.trabajos.stream().noneMatch(t -> t.estadoTrabajo != TrabajoState.CANCELADO)) throw new BusinessException(400, "La ficha debe tener al menos un trabajo"); }
   private boolean validTrabajoTransition(TrabajoState current, TrabajoState next) { return (current == TrabajoState.PENDIENTE && (next == TrabajoState.REALIZADO || next == TrabajoState.CANCELADO)) || (current == TrabajoState.REALIZADO && (next == TrabajoState.PENDIENTE || next == TrabajoState.CANCELADO)); }
+  private boolean fichaOperativaEnTaller(FichaState estado) { return estado != FichaState.ENTREGADA && estado != FichaState.CANCELADA; }
+  private MotoState motoStateForFicha(FichaState estado) { return switch (estado) { case PENDIENTE -> MotoState.PENDIENTE; case EN_PROCESO -> MotoState.EN_PROCESO; case REVISION -> MotoState.REVISION; case TERMINADA -> MotoState.TERMINADA; case ENTREGADA, CANCELADA -> MotoState.ENTREGADA; }; }
   private void syncMotoAfterFichaCancellation(Ficha ficha) { ficha.motovehiculo.ingresada = false; ficha.motovehiculo.estadoOperativo = MotoState.ENTREGADA; touch(ficha.motovehiculo); }
   private boolean trabajosFinalizados(Ficha e) { return !e.trabajos.isEmpty() && e.trabajos.stream().allMatch(x -> x.estadoTrabajo == TrabajoState.REALIZADO || x.estadoTrabajo == TrabajoState.CANCELADO); }
   private FichaResponse ficha(Ficha e) {
     List<FichaTrabajoResponse> lines = e.trabajos.stream().map(t -> new FichaTrabajoResponse(t.id, t.descripcion, t.precioAplicado, t.descuento, t.subtotal, t.estadoTrabajo.label(), t.observacionTrabajo, t.completadoAt, t.completadoPor, t.monedaOrigen, t.precioOrigen, t.descuentoOrigen, t.cotizacionUsd, t.referenciaCotizacion, t.fechaCotizacion)).toList();
     List<PhotoResponse> fotos = e.fotos.stream().map(f -> photo(e.id, f)).toList();
     BigDecimal cobrado = montoCobrado(e.pagos);
-    return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos);
+    return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos, e.deletedAt != null);
   }
   public FichaResponse addTrabajo(UUID id, FichaTrabajoRequest r) { Ficha e = db.get(Ficha.class, id); assertEditable(e); applyTrabajo(e, r, null); recalc(e); recalcFichaPayment(e); audit("Fichas", "TRABAJO", e.numero); return ficha(e); }
   public FichaResponse updateTrabajo(UUID id, UUID trabajoId, FichaTrabajoRequest r) {
@@ -775,6 +812,7 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   public FichaResponse trabajoState(UUID id, UUID trabajoId, StateRequest r) {
     Ficha e = db.get(Ficha.class, id);
+    assertNotDeleted(e);
     assertNotFinalized(e);
     FichaTrabajo target = e.trabajos.stream().filter(x -> x.id.equals(trabajoId)).findFirst().orElseThrow(() -> new NotFoundException("El trabajo no existe"));
     TrabajoState next = TrabajoState.of(r.estado());
@@ -792,6 +830,7 @@ PropietarioMoto o = propietarioActual(m.id);
     AppUser usuario = actor();
     if (usuario == null || !Permisos.CODIGO_ADMINISTRACION.equals(usuario.rol.codigo)) throw new BusinessException(403, "Solo Administración puede marcar todos los trabajos a la vez");
     Ficha e = db.getForUpdate(Ficha.class, fichaId);
+    assertNotDeleted(e);
     assertNotFinalized(e);
     requireAtLeastOneTrabajo(e);
     Instant completedAt = Instant.now();
@@ -1141,6 +1180,7 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   public RevisionResponse prepararRevision(UUID fichaId) {
     Ficha f = db.getForUpdate(Ficha.class, fichaId);
+    assertNotDeleted(f);
     if (f.estado != FichaState.REVISION) throw new BusinessException(409, "La ficha debe estar en revisión");
     return revisionDto(findOrRestoreRevision(f));
   }
@@ -1190,6 +1230,7 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   private Revision revisionEntity(UUID fichaId) {
     Ficha f = db.getForUpdate(Ficha.class, fichaId);
+    assertNotDeleted(f);
     if (f.estado != FichaState.REVISION) throw new BusinessException(409, "La ficha debe estar en revisión");
     return findOrRestoreRevision(f);
   }

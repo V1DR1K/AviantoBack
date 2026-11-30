@@ -89,6 +89,7 @@ public class ApiController {
   @GetMapping("/fichas/{id}") @PreAuthorize("hasAuthority('PERM_fichas.ver')") public FichaResponse ficha(@PathVariable UUID id){return api.ficha(id);}
   @PutMapping("/fichas/{id}") @PreAuthorize("hasAuthority('PERM_fichas.editar')") public FichaResponse updateFicha(@PathVariable UUID id,@Valid @RequestBody FichaRequest r){return api.updateFicha(id,r);}
   @DeleteMapping("/fichas/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_fichas.eliminar')") public void fichaDelete(@PathVariable UUID id){api.deleteFicha(id);}
+  @PostMapping("/fichas/{id}/restaurar") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_fichas.eliminar')") public void fichaRestore(@PathVariable UUID id){api.restoreFicha(id);}
   @PatchMapping("/fichas/{id}/estado") @PreAuthorize("hasAuthority('PERM_fichas.estado')") public FichaResponse fichaState(@PathVariable UUID id,@Valid @RequestBody StateRequest r){return api.fichaState(id,r);}
   @PostMapping("/fichas/{id}/entregar") @PreAuthorize("hasAuthority('PERM_fichas.entregar')") public FichaResponse fichaEntrega(@PathVariable UUID id){return api.entregarFicha(id);}
   @GetMapping("/fichas/{id}/pagos") @PreAuthorize("hasAuthority('PERM_fichas.ver')") public List<PagoResponse> fichaPagos(@PathVariable UUID id){return api.fichaPagos(id);}
