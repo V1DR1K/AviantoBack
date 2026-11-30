@@ -34,6 +34,13 @@ public class ApiService {
   private String dirOf(String dir) { return "DESC".equalsIgnoreCase(dir) ? "DESC" : "ASC"; }
   private String sortable(String requested, Set<String> allowed, String fallback) { return allowed.contains(requested) ? requested : fallback; }
   private static BigDecimal money(BigDecimal value) { return value == null ? BigDecimal.ZERO : value.setScale(2, RoundingMode.HALF_UP); }
+  static BigDecimal discountFromPercentage(BigDecimal price, BigDecimal percentage) {
+    return money(money(price).multiply(percentage).divide(new BigDecimal("100"), 8, RoundingMode.HALF_UP));
+  }
+  static BigDecimal percentageFromDiscount(BigDecimal price, BigDecimal discount) {
+    if (price == null || price.signum() <= 0 || discount == null || discount.signum() <= 0) return new BigDecimal("0.00");
+    return discount.multiply(new BigDecimal("100")).divide(price, 2, RoundingMode.HALF_UP).min(new BigDecimal("100.00"));
+  }
   private static final BigDecimal GANANCIA_REPUESTOS_PCT = new BigDecimal("20");
   private static BigDecimal precioVenta(BigDecimal costo, BigDecimal porcentaje) { return money(costo.multiply(BigDecimal.ONE.add(porcentaje.movePointLeft(2)))); }
   private static void fijarPrecios(RepuestoPedidoItem i) {
@@ -723,9 +730,19 @@ PropietarioMoto o = propietarioActual(m.id);
     moneda = moneda == null ? "ARS" : moneda.toUpperCase(Locale.ROOT);
     if (!Set.of("ARS", "USD").contains(moneda)) throw new BusinessException(400, "Moneda de trabajo inválida");
     if ("ARS".equals(moneda)) {
+      BigDecimal originalPrice = money(r.precioUnitario());
+      BigDecimal porcentaje = r.descuentoPorcentaje() == null
+          ? percentageFromDiscount(originalPrice, money(r.descuento()))
+          : r.descuentoPorcentaje().setScale(2, RoundingMode.HALF_UP);
+      if (porcentaje.signum() < 0 || porcentaje.compareTo(new BigDecimal("100.00")) > 0) throw new BusinessException(400, "Descuento de línea inválido");
+      BigDecimal originalDiscount = r.descuentoPorcentaje() == null
+          ? money(r.descuento())
+          : discountFromPercentage(originalPrice, porcentaje);
+      if (originalDiscount.compareTo(originalPrice) > 0) throw new BusinessException(400, "Descuento de línea inválido");
       t.monedaOrigen = "ARS";
-      t.precioOrigen = money(r.precioUnitario());
-      t.descuentoOrigen = money(r.descuento());
+      t.precioOrigen = originalPrice;
+      t.descuentoOrigen = originalDiscount;
+      t.descuentoPorcentaje = porcentaje;
       t.precioAplicado = t.precioOrigen;
       t.descuento = t.descuentoOrigen;
       t.cotizacionUsd = null;
@@ -736,7 +753,13 @@ PropietarioMoto o = propietarioActual(m.id);
       String reference = blank(r.referenciaCotizacion());
       reference = reference == null ? null : reference.toUpperCase(Locale.ROOT);
       BigDecimal originalPrice = money(r.precioOrigen());
-      BigDecimal originalDiscount = money(r.descuentoOrigen());
+      BigDecimal porcentaje = r.descuentoPorcentaje() == null
+          ? percentageFromDiscount(originalPrice, money(r.descuentoOrigen()))
+          : r.descuentoPorcentaje().setScale(2, RoundingMode.HALF_UP);
+      if (porcentaje.signum() < 0 || porcentaje.compareTo(new BigDecimal("100.00")) > 0) throw new BusinessException(400, "Descuento de línea inválido");
+      BigDecimal originalDiscount = r.descuentoPorcentaje() == null
+          ? money(r.descuentoOrigen())
+          : discountFromPercentage(originalPrice, porcentaje);
       if (originalDiscount.compareTo(originalPrice) > 0) throw new BusinessException(400, "Descuento de línea inválido");
       boolean preserveSnapshot = existing && "USD".equals(t.monedaOrigen)
           && sameMoney(t.precioOrigen, originalPrice)
@@ -755,6 +778,7 @@ PropietarioMoto o = propietarioActual(m.id);
       t.monedaOrigen = "USD";
       t.precioOrigen = originalPrice;
       t.descuentoOrigen = originalDiscount;
+      t.descuentoPorcentaje = porcentaje;
       t.cotizacionUsd = rate;
       t.precioAplicado = money(originalPrice.multiply(rate));
       t.descuento = money(originalDiscount.multiply(rate));
@@ -792,7 +816,7 @@ PropietarioMoto o = propietarioActual(m.id);
   private void syncMotoAfterFichaCancellation(Ficha ficha) { ficha.motovehiculo.ingresada = false; ficha.motovehiculo.estadoOperativo = MotoState.ENTREGADA; touch(ficha.motovehiculo); }
   private boolean trabajosFinalizados(Ficha e) { return !e.trabajos.isEmpty() && e.trabajos.stream().allMatch(x -> x.estadoTrabajo == TrabajoState.REALIZADO || x.estadoTrabajo == TrabajoState.CANCELADO); }
   private FichaResponse ficha(Ficha e) {
-    List<FichaTrabajoResponse> lines = e.trabajos.stream().map(t -> new FichaTrabajoResponse(t.id, t.descripcion, t.precioAplicado, t.descuento, t.subtotal, t.estadoTrabajo.label(), t.observacionTrabajo, t.completadoAt, t.completadoPor, t.monedaOrigen, t.precioOrigen, t.descuentoOrigen, t.cotizacionUsd, t.referenciaCotizacion, t.fechaCotizacion)).toList();
+    List<FichaTrabajoResponse> lines = e.trabajos.stream().map(t -> new FichaTrabajoResponse(t.id, t.descripcion, t.precioAplicado, t.descuento, t.subtotal, t.estadoTrabajo.label(), t.observacionTrabajo, t.completadoAt, t.completadoPor, t.monedaOrigen, t.precioOrigen, t.descuentoOrigen, t.cotizacionUsd, t.referenciaCotizacion, t.fechaCotizacion, t.descuentoPorcentaje)).toList();
     List<PhotoResponse> fotos = e.fotos.stream().map(f -> photo(e.id, f)).toList();
     BigDecimal cobrado = montoCobrado(e.pagos);
     return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos, e.deletedAt != null);

@@ -566,12 +566,50 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void fichaTrabajoPersistsTheExactPercentageWhileRoundingTheCurrencyDiscount() throws Exception {
+    var copyTrabajo = ApiService.class.getDeclaredMethod("copyTrabajo", FichaTrabajo.class, ApiDtos.FichaTrabajoRequest.class, boolean.class);
+    copyTrabajo.setAccessible(true);
+
+    FichaTrabajo ars = new FichaTrabajo();
+    copyTrabajo.invoke(api, ars, new ApiDtos.FichaTrabajoRequest(
+        "Trabajo ARS", new BigDecimal("0.35"), BigDecimal.ZERO, "Pendiente", null,
+        null, "ARS", null, null, null, null, null, new BigDecimal("10.00")), false);
+    assertEquals(new BigDecimal("10.00"), ars.descuentoPorcentaje);
+    assertEquals(new BigDecimal("0.04"), ars.descuento);
+    assertEquals(new BigDecimal("0.31"), ars.subtotal);
+
+    FichaTrabajo usd = new FichaTrabajo();
+    copyTrabajo.invoke(api, usd, new ApiDtos.FichaTrabajoRequest(
+        "Trabajo USD", new BigDecimal("114750.00"), BigDecimal.ZERO, "Pendiente", null,
+        null, "USD", new BigDecimal("85.00"), BigDecimal.ZERO, new BigDecimal("1350.00"),
+        "BLUE", java.time.Instant.parse("2026-11-30T12:00:00Z"), new BigDecimal("12.50")), false);
+    assertEquals(new BigDecimal("12.50"), usd.descuentoPorcentaje);
+    assertEquals(new BigDecimal("10.63"), usd.descuentoOrigen);
+    assertEquals(new BigDecimal("14350.50"), usd.descuento);
+    assertEquals(new BigDecimal("100399.50"), usd.subtotal);
+
+    Ficha ficha = new Ficha();
+    ficha.trabajos.add(ars);
+    ficha.trabajos.add(usd);
+    FichaTrabajo cancelled = new FichaTrabajo();
+    cancelled.estadoTrabajo = TrabajoState.CANCELADO;
+    cancelled.subtotal = new BigDecimal("200000.00");
+    ficha.trabajos.add(cancelled);
+    ficha.descuentoGlobal = new BigDecimal("5000.00");
+    ficha.iva = true;
+    var recalc = ApiService.class.getDeclaredMethod("recalc", Ficha.class);
+    recalc.setAccessible(true);
+    recalc.invoke(api, ficha);
+    assertEquals(new BigDecimal("115433.77"), ficha.total);
+  }
+
+  @Test
   void fichaPdfIncludesTheLinkedRepuestoSummary() throws Exception {
     UUID fichaId = UUID.randomUUID();
     Motovehiculo moto = moto(UUID.randomUUID()); moto.patente = "AA123AA"; moto.modelo = "Wave";
     Cliente cliente = cliente(UUID.randomUUID());
-    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-1"; ficha.cliente = cliente; ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = BigDecimal.valueOf(100); ficha.descuentoGlobal = BigDecimal.ZERO;
-    FichaTrabajo trabajo = new FichaTrabajo(); trabajo.descripcion = "Cambio de aceite"; trabajo.precioAplicado = BigDecimal.valueOf(100); trabajo.descuento = BigDecimal.ZERO; trabajo.subtotal = BigDecimal.valueOf(100); ficha.trabajos.add(trabajo);
+    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-1"; ficha.cliente = cliente; ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = new BigDecimal("96.80"); ficha.descuentoGlobal = new BigDecimal("10.00"); ficha.iva = true;
+    FichaTrabajo trabajo = new FichaTrabajo(); trabajo.descripcion = "Cambio de aceite"; trabajo.precioAplicado = new BigDecimal("100.00"); trabajo.descuento = new BigDecimal("10.00"); trabajo.descuentoPorcentaje = new BigDecimal("10.00"); trabajo.precioOrigen = new BigDecimal("100.00"); trabajo.descuentoOrigen = new BigDecimal("10.00"); trabajo.subtotal = new BigDecimal("90.00"); ficha.trabajos.add(trabajo);
     RepuestoPedido pedido = new RepuestoPedido(); pedido.id = UUID.randomUUID(); pedido.numero = "R-1"; pedido.ficha = ficha; pedido.motovehiculo = moto; pedido.cliente = cliente; pedido.total = BigDecimal.valueOf(50);
     RepuestoPedidoItem item = new RepuestoPedidoItem(); item.descripcion = "Filtro"; item.tipo = RepuestoCategoria.REPUESTO; item.cantidad = BigDecimal.ONE; item.precio = BigDecimal.valueOf(50); item.subtotal = BigDecimal.valueOf(50); item.precioVenta = BigDecimal.valueOf(50); item.subtotalVenta = BigDecimal.valueOf(50); pedido.items.add(item);
     when(db.get(Ficha.class, fichaId)).thenReturn(ficha);
@@ -587,6 +625,10 @@ class OperationalIntegrityTest {
     assertTrue(content.contains("R-1"));
     assertTrue(content.contains("Filtro"));
     assertTrue(content.contains("Subtotal trabajos"));
+    assertTrue(content.contains("10%"));
+    assertTrue(content.contains("Descuento global"));
+    assertTrue(content.contains("Base imponible trabajos"));
+    assertTrue(content.contains("IVA 21%"));
     assertTrue(content.contains("Total ficha"));
     assertTrue(content.contains("Total repuestos vinculados"));
     assertTrue(content.contains("TOTAL PRESUPUESTO"));

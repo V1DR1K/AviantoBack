@@ -80,8 +80,8 @@ final class FichaPdfRenderer {
     }
 
     addSectionHeading(document, "Trabajos y servicios");
-    PdfPTable trabajos = createTable(new float[] {3.2f, 1.1f, 1.1f, 1f, 1.2f},
-        "Descripción", "Estado", "Precio", "Desc.", "Subtotal");
+    PdfPTable trabajos = createTable(new float[] {3.1f, 1.1f, 1.05f, 1.2f, 1.15f},
+        "Descripción", "Estado", "Precio", "Desc. unit.", "Subtotal");
     int workRow = 0;
     for (FichaTrabajoResponse trabajo : ficha.trabajos()) {
       Color rowSurface = workRow++ % 2 == 0 ? WHITE : SURFACE;
@@ -94,8 +94,8 @@ final class FichaPdfRenderer {
       addBodyCell(trabajos, description, rowSurface);
       addBodyCell(trabajos, display(trabajo.estadoTrabajo()), rowSurface);
       addBodyCell(trabajos, currency(trabajo.precioUnitario()), rowSurface);
-      addBodyCell(trabajos, currency(trabajo.descuento()), rowSurface);
-      addBodyCell(trabajos, currency(trabajo.subtotal()), rowSurface);
+      addBodyCell(trabajos, unitDiscount(trabajo), rowSurface);
+      addBodyCell(trabajos, "Cancelado".equals(trabajo.estadoTrabajo()) ? "—" : currency(trabajo.subtotal()), rowSurface);
       if (hasText(trabajo.observacionTrabajo())) {
         addSpanCell(trabajos, "Observación: " + trabajo.observacionTrabajo().trim(), MUTED_FONT, 5);
       }
@@ -107,18 +107,17 @@ final class FichaPdfRenderer {
         .map(FichaTrabajoResponse::subtotal)
         .reduce(BigDecimal.ZERO, BigDecimal::add);
     BigDecimal despuesDescuento = subtotalTrabajos.subtract(ficha.descuentoGlobal()).max(BigDecimal.ZERO);
-    BigDecimal iva = ficha.iva() ? ficha.total().subtract(despuesDescuento) : BigDecimal.ZERO;
-    if (ficha.descuentoGlobal().signum() > 0 || ficha.iva()) {
-      PdfPTable adjustments = createTotalsTable();
-      if (ficha.descuentoGlobal().signum() > 0) {
-        addTotalRow(adjustments, "Descuento global", currency(ficha.descuentoGlobal()), false);
-      }
-      if (ficha.iva()) addTotalRow(adjustments, "IVA 21%", currency(iva), false);
-      document.add(adjustments);
+    BigDecimal iva = ficha.iva() ? ficha.total().subtract(despuesDescuento).max(BigDecimal.ZERO) : BigDecimal.ZERO;
+    PdfPTable workTotals = createTotalsTable();
+    addTotalRow(workTotals, "Subtotal trabajos (descuentos unitarios aplicados)", currency(subtotalTrabajos), false);
+    if (ficha.descuentoGlobal().signum() > 0) {
+      addTotalRow(workTotals, "Descuento global", "- " + currency(ficha.descuentoGlobal()), false);
     }
-    PdfPTable workTotals = createPairedTotalsTable();
-    addPairedTotalRow(workTotals,
-        "Subtotal trabajos", currency(subtotalTrabajos), "Total ficha", currency(ficha.total()));
+    if (ficha.descuentoGlobal().signum() > 0 || ficha.iva()) {
+      addTotalRow(workTotals, "Base imponible trabajos", currency(despuesDescuento), false);
+    }
+    if (ficha.iva()) addTotalRow(workTotals, "IVA 21%", currency(iva), false);
+    addTotalRow(workTotals, "Total ficha", currency(ficha.total()), true);
     document.add(workTotals);
 
     addSectionHeading(document, "Pedidos de repuestos y accesorios vinculados");
@@ -357,6 +356,24 @@ final class FichaPdfRenderer {
     DecimalFormat format = new DecimalFormat("#,##0.00", symbols);
     format.setRoundingMode(RoundingMode.HALF_UP);
     return "$ " + format.format(value);
+  }
+
+  private static String unitDiscount(FichaTrabajoResponse trabajo) {
+    BigDecimal discount = trabajo.descuento() == null ? BigDecimal.ZERO : trabajo.descuento();
+    if (discount.signum() <= 0) return "—";
+    BigDecimal percentage = trabajo.descuentoPorcentaje();
+    if (percentage == null || percentage.signum() == 0) {
+      BigDecimal originalPrice = "USD".equals(trabajo.monedaOrigen()) && trabajo.precioOrigen() != null
+          ? trabajo.precioOrigen() : trabajo.precioUnitario();
+      BigDecimal originalDiscount = "USD".equals(trabajo.monedaOrigen()) && trabajo.descuentoOrigen() != null
+          ? trabajo.descuentoOrigen() : discount;
+      percentage = originalPrice == null || originalPrice.signum() <= 0
+          ? BigDecimal.ZERO
+          : originalDiscount.multiply(new BigDecimal("100")).divide(originalPrice, 2, RoundingMode.HALF_UP);
+    }
+    DecimalFormat percentageFormat = new DecimalFormat("0.##", DecimalFormatSymbols.getInstance(Locale.forLanguageTag("es-AR")));
+    percentageFormat.setRoundingMode(RoundingMode.HALF_UP);
+    return percentageFormat.format(percentage) + "%\n" + currency(discount);
   }
 
   private static String foreignCurrency(BigDecimal amount) {
