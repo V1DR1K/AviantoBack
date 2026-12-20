@@ -21,6 +21,63 @@ class OperationalIntegrityTest {
   private final ApiService api = new ApiService(db, mock(PasswordEncoder.class), mock(ExchangeRateService.class));
 
   @Test
+  void edicionEntregadaRespetaPlazoSinReingresarMoto() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.estado = FichaState.ENTREGADA;
+    ficha.fechaCierre = java.time.Instant.now().plusSeconds(60);
+    ficha.cliente.activo = true;
+    Motovehiculo moto = ficha.motovehiculo;
+    moto.ingresada = false;
+    moto.kilometraje = 500;
+    moto.estadoOperativo = MotoState.ENTREGADA;
+    PropietarioMoto owner = new PropietarioMoto();
+    owner.cliente = ficha.cliente;
+    when(db.one(anyString(), eq(PropietarioMoto.class), anyMap())).thenReturn(owner);
+    when(db.get(Cliente.class, ficha.cliente.id)).thenReturn(ficha.cliente);
+    when(db.get(Motovehiculo.class, moto.id)).thenReturn(moto);
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    var trabajo = new ApiDtos.FichaTrabajoRequest("Trabajo 0", BigDecimal.TEN, BigDecimal.ZERO, "Realizado", null, ficha.trabajos.getFirst().id);
+    var request = new ApiDtos.FichaRequest(ficha.cliente.id, moto.id, null, null, 100, null, "Nota", BigDecimal.ZERO, false, List.of(trabajo));
+    api.updateFicha(ficha.id, request);
+    ficha.fechaCierre = java.time.Instant.EPOCH;
+    assertThrows(BusinessException.class, () -> api.updateFicha(ficha.id, request));
+    ApiService servicio = spy(api);
+    AppUser admin = new AppUser();
+    admin.rol = rolDeSistema(Permisos.CODIGO_ADMINISTRACION);
+    doReturn(admin).when(servicio).actor();
+    servicio.updateFicha(ficha.id, request);
+    assertEquals(java.time.Instant.EPOCH, ficha.fechaCierre);
+    assertFalse(moto.ingresada);
+    assertEquals(500, moto.kilometraje);
+    assertEquals(FichaState.ENTREGADA, ficha.estado);
+    ficha.estado = FichaState.CANCELADA;
+    assertThrows(BusinessException.class, () -> servicio.updateFicha(ficha.id, request));
+  }
+
+  @Test
+  void plazoDesdeEntregaYExcepcionAdministrativa() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.fechaCierre = java.time.Instant.EPOCH;
+    assertTrue(ApiService.dentroDelPlazo(ficha, java.time.Instant.now()));
+    ficha.estado = FichaState.ENTREGADA;
+    assertTrue(ApiService.dentroDelPlazo(ficha, ficha.fechaCierre.minusNanos(1)));
+    assertFalse(ApiService.dentroDelPlazo(ficha, ficha.fechaCierre));
+    assertFalse(ApiService.dentroDelPlazo(ficha, ficha.fechaCierre.plusNanos(1)));
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    ApiService servicio = spy(api);
+    AppUser usuario = new AppUser();
+    usuario.rol = rolDeSistema("OTRO");
+    doReturn(usuario).when(servicio).actor();
+    assertThrows(BusinessException.class, () -> servicio.deleteFicha(ficha.id));
+    ficha.fechaCierre = null;
+    assertThrows(BusinessException.class, () -> servicio.deleteFicha(ficha.id));
+    usuario.rol = rolDeSistema(Permisos.CODIGO_ADMINISTRACION);
+    servicio.deleteFicha(ficha.id);
+    assertNotNull(ficha.deletedAt);
+    assertThrows(BusinessException.class, () -> servicio.deleteFicha(ficha.id));
+  }
+
+  @Test
   void partialMotoConfigPreservesServiceObservationsWhenOmitted() throws Exception {
     UUID motoId = UUID.randomUUID();
     Motovehiculo moto = moto(motoId); moto.serviceObservaciones = "Revisar correa";
@@ -164,7 +221,7 @@ class OperationalIntegrityTest {
     Motovehiculo moto = moto(motoId);
     Cliente c = cliente(UUID.randomUUID());
     Ficha ficha = new Ficha(); ficha.id = UUID.randomUUID(); ficha.numero = "F-1"; ficha.motovehiculo = moto; ficha.cliente = c; ficha.estado = FichaState.EN_PROCESO;
-    when(db.get(Ficha.class, ficha.id)).thenReturn(ficha);
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
 
     assertThrows(BusinessException.class, () -> api.entregarFicha(ficha.id));
   }
@@ -175,9 +232,13 @@ class OperationalIntegrityTest {
     Motovehiculo moto = moto(motoId); moto.estadoOperativo = MotoState.TERMINADA;
     Cliente c = cliente(UUID.randomUUID());
     Ficha ficha = new Ficha(); ficha.id = UUID.randomUUID(); ficha.numero = "F-1"; ficha.motovehiculo = moto; ficha.cliente = c; ficha.estado = FichaState.TERMINADA; ficha.estadoPago = PagoState.NO_PAGADO; ficha.total = BigDecimal.valueOf(100);
-    when(db.get(Ficha.class, ficha.id)).thenReturn(ficha);
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
 
+    var inicio = java.time.Instant.now();
     api.entregarFicha(ficha.id);
+    var entrega = ficha.fechaCierre.minus(java.time.Duration.ofDays(15));
+    assertFalse(entrega.isBefore(inicio));
+    assertFalse(entrega.isAfter(java.time.Instant.now()));
 
     assertEquals(FichaState.ENTREGADA, ficha.estado);
     assertEquals(PagoState.NO_PAGADO, ficha.estadoPago);

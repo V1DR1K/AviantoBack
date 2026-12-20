@@ -599,7 +599,6 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   public FichaResponse createFicha(FichaRequest r) {
     Ficha e = new Ficha(); copy(r, e);
-    e.fechaCierre = e.createdAt.plus(Duration.ofDays(7));
     requireTallerIngresada(e.motovehiculo);
     requireAtLeastOneTrabajo(e);
     assertNoOpenFicha(e.motovehiculo.id, null);
@@ -609,10 +608,11 @@ PropietarioMoto o = propietarioActual(m.id);
     audit("Fichas", "CREAR", e.numero);
     return ficha(e);
   }
-  public FichaResponse updateFicha(UUID id, FichaRequest r) { Ficha e = db.getForUpdate(Ficha.class, id); assertEditable(e); if (!e.cliente.id.equals(r.clienteId()) || !e.motovehiculo.id.equals(r.motoId())) throw new BusinessException(409, "El cliente y la moto de una ficha existente no pueden cambiarse"); copy(r, e); requireAtLeastOneTrabajo(e); recalcFichaPayment(e); requireTallerIngresada(e.motovehiculo); assertNoOpenFicha(e.motovehiculo.id, e.id); if (e.estado == FichaState.PENDIENTE) e.motovehiculo.estadoOperativo = MotoState.PENDIENTE; audit("Fichas", "EDITAR", e.numero); return ficha(e); }
+  public FichaResponse updateFicha(UUID id, FichaRequest r) { Ficha e = db.getForUpdate(Ficha.class, id); assertEditable(e); if (!e.cliente.id.equals(r.clienteId()) || !e.motovehiculo.id.equals(r.motoId())) throw new BusinessException(409, "El cliente y la moto de una ficha existente no pueden cambiarse"); copy(r, e); requireAtLeastOneTrabajo(e); recalcFichaPayment(e); if (e.estado != FichaState.ENTREGADA) { requireTallerIngresada(e.motovehiculo); assertNoOpenFicha(e.motovehiculo.id, e.id); } if (e.estado == FichaState.PENDIENTE) e.motovehiculo.estadoOperativo = MotoState.PENDIENTE; audit("Fichas", "EDITAR", e.numero); return ficha(e); }
   public void deleteFicha(UUID id) {
     Ficha e = db.getForUpdate(Ficha.class, id);
     if (e.deletedAt != null) throw new BusinessException(409, "La ficha ya está eliminada");
+    assertWithinEditWindow(e);
     if (fichaOperativaEnTaller(e.estado)) syncMotoAfterFichaCancellation(e);
     deleted(e);
     audit("Fichas", "ELIMINAR", e.numero);
@@ -654,11 +654,13 @@ PropietarioMoto o = propietarioActual(m.id);
     audit("Fichas", "ESTADO", "Ficha", e.id, before.label(), e.estado.label(), null, e.numero + " -> " + e.estado.label()); return ficha(e);
   }
   public FichaResponse entregarFicha(UUID id) {
-    Ficha e = db.get(Ficha.class, id);
+    Ficha e = db.getForUpdate(Ficha.class, id);
     assertNotDeleted(e);
     if (e.estado != FichaState.TERMINADA) throw new BusinessException(409, "La ficha debe estar terminada para entregar la moto");
     e.estado = FichaState.ENTREGADA;
-    if (e.fechaEntregaReal == null) e.fechaEntregaReal = today();
+    Instant entrega = Instant.now();
+    e.fechaEntregaReal = entrega.atZone(ARGENTINA).toLocalDate();
+    e.fechaCierre = entrega.plus(Duration.ofDays(15));
     e.motovehiculo.ingresada = false;
     e.motovehiculo.estadoOperativo = MotoState.ENTREGADA;
     audit("Fichas", "ENTREGAR", e.numero);
@@ -679,10 +681,22 @@ PropietarioMoto o = propietarioActual(m.id);
     assertNotDeleted(e);
     anularPago(pago); recalcFichaPayment(e); audit("Fichas", "ANULAR PAGO", "Pago", pago.id, "activo", "anulado", null, e.numero + " " + pago.monto.toPlainString()); return pago(pago);
   }
-  private void assertEditable(Ficha e) { assertNotDeleted(e); assertNotFinalized(e); assertWithinEditWindow(e); }
+  private void assertEditable(Ficha e) { assertNotDeleted(e); if (e.estado != FichaState.ENTREGADA) assertNotFinalized(e); assertWithinEditWindow(e); }
   private void assertNotDeleted(Ficha e) { if (e.deletedAt != null) throw new BusinessException(409, "La ficha está eliminada; recuperala para modificarla"); }
   private void assertNotFinalized(Ficha e) { if (e.estado == FichaState.TERMINADA || e.estado == FichaState.ENTREGADA || e.estado == FichaState.CANCELADA) throw new BusinessException(409, "La ficha ya finalizó"); }
-  private void assertWithinEditWindow(Ficha e) { if (e.fechaCierre == null || !Instant.now().isBefore(e.fechaCierre)) throw new BusinessException(409, "Venció el plazo de 7 días para editar esta ficha."); }
+  static boolean dentroDelPlazo(Ficha ficha, Instant ahora) {
+    return ficha.estado != FichaState.ENTREGADA ||
+        (ficha.fechaCierre != null && ahora.isBefore(ficha.fechaCierre));
+  }
+
+  private void assertWithinEditWindow(Ficha ficha) {
+    if (dentroDelPlazo(ficha, Instant.now())) return;
+    AppUser usuario = actor();
+    if (usuario != null && usuario.rol != null && esAdministrador(usuario.rol)) return;
+    throw new BusinessException(409, ficha.fechaCierre == null
+        ? "No se pudo verificar la fecha de entrega."
+        : "Venció el plazo de 15 días desde la entrega para editar o eliminar esta ficha.");
+  }
   private void copy(FichaRequest r, Ficha e) {
     Cliente c = db.get(Cliente.class, r.clienteId());
     Motovehiculo m = db.get(Motovehiculo.class, r.motoId());
@@ -699,8 +713,8 @@ PropietarioMoto o = propietarioActual(m.id);
     if (e.fechaIngreso.isAfter(today())) throw new BusinessException(422, "La fecha de ingreso no puede ser futura");
     if (e.fechaEntregaEstimada != null && e.fechaEntregaEstimada.isBefore(e.fechaIngreso)) throw new BusinessException(422, "La entrega estimada no puede ser anterior al ingreso");
     if (e.vencimiento != null && e.vencimiento.isBefore(e.fechaIngreso)) throw new BusinessException(422, "El vencimiento no puede ser anterior al ingreso");
-    if (e.kilometrajeIngreso != null && e.motovehiculo.kilometraje != null && e.kilometrajeIngreso < e.motovehiculo.kilometraje) throw new BusinessException(422, "El kilometraje de ingreso no puede ser menor al kilometraje actual");
-    if (e.kilometrajeIngreso != null && (e.motovehiculo.kilometraje == null || e.kilometrajeIngreso > e.motovehiculo.kilometraje)) e.motovehiculo.kilometraje = e.kilometrajeIngreso;
+    if (e.estado != FichaState.ENTREGADA && e.kilometrajeIngreso != null && e.motovehiculo.kilometraje != null && e.kilometrajeIngreso < e.motovehiculo.kilometraje) throw new BusinessException(422, "El kilometraje de ingreso no puede ser menor al kilometraje actual");
+    if (e.estado != FichaState.ENTREGADA && e.kilometrajeIngreso != null && (e.motovehiculo.kilometraje == null || e.kilometrajeIngreso > e.motovehiculo.kilometraje)) e.motovehiculo.kilometraje = e.kilometrajeIngreso;
     replaceTrabajos(e, r.trabajos());
     recalc(e);
   }
