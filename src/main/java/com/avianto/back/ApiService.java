@@ -177,7 +177,7 @@ public class ApiService {
     if (r.clienteId() != null) assignInitialOwner(e.id, r.clienteId());
     audit("Motovehículos", "CREAR", e.patente); return moto(e);
   }
-  public MotorcycleResponse updateMotorcycle(UUID id, MotorcycleRequest r) { Motovehiculo e = db.get(Motovehiculo.class, id); if (e.deletedAt != null) throw new BusinessException(409, "La moto está eliminada"); copy(r, e); touch(e); audit("Motovehículos", "EDITAR", e.patente); return moto(e); }
+  public MotorcycleResponse updateMotorcycle(UUID id, MotorcycleRequest r) { Motovehiculo e = db.get(Motovehiculo.class, id); if (e.deletedAt != null) throw new BusinessException(409, "La moto está eliminada"); copy(r, e); touch(e); if (r.clienteId() != null) corregirPropietario(e, r.clienteId()); audit("Motovehículos", "EDITAR", e.patente); return moto(e); }
   public MotorcycleResponse ingresarMoto(UUID id, IntakeRequest r) {
     Motovehiculo e = db.get(Motovehiculo.class, id);
     if (!e.activo || e.deletedAt != null) throw new BusinessException(409, "La moto está inactiva");
@@ -325,6 +325,26 @@ public class ApiService {
     db.get(Motovehiculo.class, motoId);
     return db.all("select e from PropietarioMoto e join e.cliente where e.motovehiculo.id=:moto and e.deletedAt is null order by e.fechaDesde desc", PropietarioMoto.class, Map.of("moto", motoId)).stream().map(this::owner).toList();
   }
+  // Corrige un dueño mal cargado: reescribe el período vigente sin registrar una transferencia.
+  private void corregirPropietario(Motovehiculo moto, UUID clienteId) {
+    PropietarioMoto actual = propietarioActual(moto.id);
+    if (actual == null) { assignInitialOwner(moto.id, clienteId); return; }
+    Cliente anterior = actual.cliente;
+    if (anterior.id.equals(clienteId)) return;
+    Cliente nuevo = db.get(Cliente.class, clienteId);
+    if (!nuevo.activo || nuevo.deletedAt != null) throw new BusinessException(409, "Cliente inactivo");
+    if (moto.estadoOperativo == MotoState.TRANSFERENCIA_EN_PROCESO) throw new BusinessException(409, "Cancelá la transferencia en proceso antes de corregir el dueño");
+    for (VentaFicha venta : db.all("select e from VentaFicha e where e.motovehiculo.id=:moto and e.deletedAt is null and e.canceladaAt is null and e.finalizadaAt is null", VentaFicha.class, Map.of("moto", moto.id))) {
+      if (venta.comprador != null && venta.comprador.id.equals(nuevo.id)) throw new BusinessException(409, "Ese cliente figura como comprador en la venta abierta de la moto; cambiá el comprador antes de corregir el dueño");
+      venta.vendedor = nuevo;
+    }
+    // Las fichas y pedidos cargados desde que figura el dueño equivocado pasan al correcto.
+    Map<String,Object> desde = p(); desde.put("moto", moto.id); desde.put("cliente", anterior.id); desde.put("desde", actual.createdAt);
+    db.all("select e from Ficha e where e.motovehiculo.id=:moto and e.cliente.id=:cliente and e.createdAt>=:desde", Ficha.class, desde).forEach(ficha -> ficha.cliente = nuevo);
+    db.all("select e from RepuestoPedido e where e.motovehiculo.id=:moto and e.cliente.id=:cliente and e.createdAt>=:desde", RepuestoPedido.class, desde).forEach(pedido -> pedido.cliente = nuevo);
+    actual.cliente = nuevo;
+    audit("Motovehículos", "CORREGIR DUEÑO", "Motovehiculo", moto.id, anterior.nombre, nuevo.nombre, null, moto.patente + " · " + anterior.nombre + " -> " + nuevo.nombre);
+  }
   private void assignInitialOwner(UUID motoId, UUID clientId) {
     Motovehiculo m = db.get(Motovehiculo.class, motoId);
     Cliente c = db.get(Cliente.class, clientId);
@@ -433,7 +453,7 @@ public class ApiService {
     if (transferencia == null) {
       transferencia = new TransferenciaMoto(); transferencia.motovehiculo = ficha.motovehiculo; transferencia.clienteAnterior = ficha.vendedor; transferencia.fichaVenta = ficha; ficha.transferencia = transferencia;
     }
-    transferencia.clienteNuevo = ficha.comprador; transferencia.realizadaPor = actor(); transferencia.fechaTransferencia = null; transferencia.citaFecha = null; transferencia.citaHora = null; transferencia.citaLugar = null; transferencia.asistenciaAt = null; transferencia.asistenciaPor = null; transferencia.canceladaAt = null; transferencia.canceladaPor = null;
+    transferencia.clienteAnterior = ficha.vendedor; transferencia.clienteNuevo = ficha.comprador; transferencia.realizadaPor = actor(); transferencia.fechaTransferencia = null; transferencia.citaFecha = null; transferencia.citaHora = null; transferencia.citaLugar = null; transferencia.asistenciaAt = null; transferencia.asistenciaPor = null; transferencia.canceladaAt = null; transferencia.canceladaPor = null;
     if (nuevaTransferencia) db.persist(transferencia);
     ficha.motovehiculo.estadoOperativo = MotoState.TRANSFERENCIA_EN_PROCESO;
     db.flush();
