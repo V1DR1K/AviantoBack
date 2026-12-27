@@ -192,17 +192,31 @@ public class ApiService {
     audit("Motovehículos", "INGRESAR", e.patente + " -> " + section.label());
     return moto(e);
   }
-  public MotorcycleResponse sacarMotoDelTaller(UUID id) {
+  public MotorcycleResponse sacarMotoDelTaller(UUID id, boolean puedeCancelarFicha) {
     Motovehiculo e = db.getForUpdate(Motovehiculo.class, id);
     if (!e.activo || e.deletedAt != null) throw new BusinessException(409, "La moto está inactiva");
-    if (e.seccion != MotoSection.TALLER || !e.ingresada || e.estadoOperativo != MotoState.INGRESADA_TALLER) throw new BusinessException(409, "Solo se puede sacar del Taller una moto en estado Ingresada Taller");
+    if (e.seccion != MotoSection.TALLER || !e.ingresada || !sePuedeSacarDelTaller(e.estadoOperativo)) throw new BusinessException(409, "Solo se puede sacar del Taller una moto ingresada que todavía no esté terminada");
+    String estadoAnterior = e.estadoOperativo.label();
+    Ficha abierta = db.one("select f from Ficha f where f.motovehiculo.id=:moto and f.deletedAt is null and f.estado not in (com.avianto.back.FichaState.ENTREGADA, com.avianto.back.FichaState.CANCELADA)", Ficha.class, Map.of("moto", id));
+    if (abierta != null) {
+      if (!puedeCancelarFicha) throw new BusinessException(403, "La moto tiene una ficha abierta y no tenés permiso para cancelarla");
+      if (abierta.estado == FichaState.TERMINADA) throw new BusinessException(409, "La ficha está terminada: entregá la moto en lugar de sacarla del Taller");
+      assertSinCobros(abierta.pagos, "La ficha tiene pagos registrados. Anulalos antes de sacar la moto del Taller");
+      String estadoFicha = abierta.estado.label();
+      abierta.estado = FichaState.CANCELADA;
+      audit("Fichas", "ESTADO", "Ficha", abierta.id, estadoFicha, abierta.estado.label(), "Moto sacada del Taller sin atender", abierta.numero + " -> " + abierta.estado.label());
+    }
     assertNoOpenWorkshopRecords(e.id);
-    e.seccion = null;
-    e.ingresada = false;
-    e.estadoOperativo = MotoState.DISPONIBLE;
-    touch(e);
-    audit("Motovehículos", "ANULAR INGRESO", "Motovehiculo", e.id, "Ingresada Taller", "Disponible", "Ingreso a Taller corregido por error", e.patente + " · Ingresada Taller -> Disponible");
+    liberarDelTaller(e);
+    audit("Motovehículos", "ANULAR INGRESO", "Motovehiculo", e.id, estadoAnterior, "Disponible", "Moto sacada del Taller sin atender", e.patente + " · " + estadoAnterior + " -> Disponible");
     return moto(e);
+  }
+  private boolean sePuedeSacarDelTaller(MotoState estado) { return estado == MotoState.INGRESADA_TALLER || estado == MotoState.PENDIENTE || estado == MotoState.EN_PROCESO || estado == MotoState.REVISION; }
+  private void liberarDelTaller(Motovehiculo moto) {
+    moto.seccion = null;
+    moto.ingresada = false;
+    moto.estadoOperativo = MotoState.DISPONIBLE;
+    touch(moto);
   }
   public MotorcycleResponse cambiarCircuito(UUID id, CircuitChangeRequest r) {
     if (r.motivo() == null || r.motivo().isBlank()) throw new BusinessException(400, "El motivo del cambio de circuito es obligatorio");
@@ -610,7 +624,7 @@ PropietarioMoto o = propietarioActual(m.id);
     Ficha e = db.getForUpdate(Ficha.class, id);
     if (e.deletedAt != null) throw new BusinessException(409, "La ficha ya está eliminada");
     assertWithinEditWindow(e);
-    if (fichaOperativaEnTaller(e.estado)) syncMotoAfterFichaCancellation(e);
+    if (fichaOperativaEnTaller(e.estado)) liberarDelTaller(e.motovehiculo);
     deleted(e);
     audit("Fichas", "ELIMINAR", e.numero);
   }
@@ -621,7 +635,9 @@ PropietarioMoto o = propietarioActual(m.id);
     boolean reabreTaller = fichaOperativaEnTaller(e.estado);
     if (reabreTaller) {
       if (moto.deletedAt != null || !moto.activo) throw new BusinessException(409, "No puede recuperarse la ficha porque la moto está eliminada o inactiva");
-      if (moto.seccion != MotoSection.TALLER || moto.ingresada || moto.estadoOperativo != MotoState.ENTREGADA) {
+      boolean liberada = moto.seccion == null && moto.estadoOperativo == MotoState.DISPONIBLE;
+      boolean entregadaEnTaller = moto.seccion == MotoSection.TALLER && moto.estadoOperativo == MotoState.ENTREGADA;
+      if (moto.ingresada || (!liberada && !entregadaEnTaller)) {
         throw new BusinessException(409, "No puede recuperarse la ficha porque la moto ya cambió de circuito o estado");
       }
     }
@@ -629,6 +645,7 @@ PropietarioMoto o = propietarioActual(m.id);
     e.deletedBy = null;
     if (reabreTaller) {
       assertNoOpenFicha(moto.id, e.id);
+      moto.seccion = MotoSection.TALLER;
       moto.ingresada = true;
       moto.estadoOperativo = motoStateForFicha(e.estado);
       touch(moto);
