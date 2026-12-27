@@ -78,6 +78,50 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void sacarDelTallerCancelaLaFichaAbiertaYDejaLaMotoDisponible() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.estado = FichaState.PENDIENTE;
+    Motovehiculo moto = ficha.motovehiculo;
+    moto.estadoOperativo = MotoState.PENDIENTE;
+    when(db.getForUpdate(Motovehiculo.class, moto.id)).thenReturn(moto);
+    when(db.one(anyString(), eq(Ficha.class), anyMap())).thenReturn(ficha);
+
+    assertThrows(BusinessException.class, () -> api.sacarMotoDelTaller(moto.id, false));
+    assertEquals(FichaState.PENDIENTE, ficha.estado);
+    api.sacarMotoDelTaller(moto.id, true);
+
+    assertEquals(FichaState.CANCELADA, ficha.estado);
+    assertEquals(MotoState.DISPONIBLE, moto.estadoOperativo);
+    assertNull(moto.seccion);
+    assertFalse(moto.ingresada);
+  }
+
+  @Test
+  void eliminarFichaAbiertaLiberaLaMotoYPermiteRecuperarla() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.estado = FichaState.PENDIENTE;
+    Motovehiculo moto = ficha.motovehiculo;
+    moto.estadoOperativo = MotoState.PENDIENTE;
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    when(db.getForUpdate(Motovehiculo.class, moto.id)).thenReturn(moto);
+    ApiService servicio = spy(api);
+    AppUser admin = new AppUser();
+    admin.rol = rolDeSistema(Permisos.CODIGO_ADMINISTRACION);
+    doReturn(admin).when(servicio).actor();
+
+    servicio.deleteFicha(ficha.id);
+    assertEquals(MotoState.DISPONIBLE, moto.estadoOperativo);
+    assertNull(moto.seccion);
+    assertFalse(moto.ingresada);
+
+    servicio.restoreFicha(ficha.id);
+    assertNull(ficha.deletedAt);
+    assertEquals(MotoSection.TALLER, moto.seccion);
+    assertTrue(moto.ingresada);
+    assertEquals(MotoState.PENDIENTE, moto.estadoOperativo);
+  }
+
+  @Test
   void partialMotoConfigPreservesServiceObservationsWhenOmitted() throws Exception {
     UUID motoId = UUID.randomUUID();
     Motovehiculo moto = moto(motoId); moto.serviceObservaciones = "Revisar correa";

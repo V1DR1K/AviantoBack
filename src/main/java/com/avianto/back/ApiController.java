@@ -5,6 +5,7 @@ import jakarta.validation.Valid;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.http.*;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import java.io.*;
 import java.math.BigDecimal;
@@ -39,7 +40,7 @@ public class ApiController {
   @PutMapping("/motovehiculos/{id}") @PreAuthorize("hasAuthority('PERM_motos.editar')") public MotorcycleResponse moto(@PathVariable UUID id,@Valid @RequestBody MotorcycleRequest r){return api.updateMotorcycle(id,r);}
   @DeleteMapping("/motovehiculos/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_motos.eliminar')") public void motoDelete(@PathVariable UUID id){api.deleteMotorcycle(id);}
   @PostMapping("/motovehiculos/{id}/ingreso") @PreAuthorize("hasAuthority('PERM_motos.ingresar_venta') or (hasAuthority('PERM_motos.ingresar_taller') and (#r.seccion == 'TALLER' or #r.seccion == 'Taller'))") public MotorcycleResponse motoIngreso(@PathVariable UUID id,@Valid @RequestBody IntakeRequest r){return api.ingresarMoto(id,r);}
-  @DeleteMapping("/motovehiculos/{id}/ingreso") @PreAuthorize("hasAuthority('PERM_motos.circuito')") public MotorcycleResponse motoIngresoCancelar(@PathVariable UUID id){return api.sacarMotoDelTaller(id);}
+  @DeleteMapping("/motovehiculos/{id}/ingreso") @PreAuthorize("hasAuthority('PERM_motos.circuito')") public MotorcycleResponse motoIngresoCancelar(@PathVariable UUID id,Authentication auth){return api.sacarMotoDelTaller(id,auth.getAuthorities().stream().anyMatch(a->"PERM_fichas.estado".equals(a.getAuthority())));}
   @PatchMapping("/motovehiculos/{id}/circuito") @PreAuthorize("hasAuthority('PERM_motos.circuito')") public MotorcycleResponse motoCircuito(@PathVariable UUID id,@Valid @RequestBody CircuitChangeRequest r){return api.cambiarCircuito(id,r);}
   @PostMapping("/motovehiculos/{id}/venta/completar") @PreAuthorize("hasAuthority('PERM_ventas.completar')") public MotorcycleResponse completarVenta(@PathVariable UUID id){return api.completarVenta(id);}
   @PatchMapping("/motovehiculos/{id}/config-service") @PreAuthorize("hasAuthority('PERM_motos.editar')") public MotorcycleResponse motoConfig(@PathVariable UUID id,@Valid @RequestBody MotoConfigServiceRequest r){return api.updateMotoConfig(id,r);}
