@@ -27,6 +27,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
@@ -158,13 +159,58 @@ final class FichaPdfRenderer {
     }
 
     PdfPTable finalTotal = createPairedTotalsTable();
+    String totalLabel = "TOTAL PRESUPUESTO";
+    CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos);
+    if (porMoneda != null) {
+      addPairedTotalRow(finalTotal, "Total en pesos", currency(porMoneda.pesos()),
+          "Total en dólares", foreignCurrency(porMoneda.dolares()));
+      totalLabel = "TOTAL CONVERTIDO A PESOS";
+    }
     addPairedTotalRow(finalTotal, "Total repuestos vinculados", currency(totalRepuestos),
-        "TOTAL PRESUPUESTO", currency(ficha.total().add(totalRepuestos)));
+        totalLabel, currency(ficha.total().add(totalRepuestos)));
     finalTotal.setSpacingBefore(8);
     document.add(finalTotal);
 
     document.close();
     return output.toByteArray();
+  }
+
+  record CurrencyTotals(BigDecimal pesos, BigDecimal dolares) {}
+
+  /**
+   * Totales según la moneda en la que se anotó cada trabajo; null si no hay trabajos activos en
+   * dólares. El descuento global (en pesos) se reparte en proporción y el IVA se aplica a cada
+   * moneda; los repuestos se anotan en pesos.
+   */
+  static CurrencyTotals currencyTotals(FichaResponse ficha, BigDecimal totalRepuestos) {
+    List<FichaTrabajoResponse> activos = ficha.trabajos().stream()
+        .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
+        .toList();
+    if (activos.stream().noneMatch(trabajo -> "USD".equals(trabajo.monedaOrigen()))) return null;
+
+    BigDecimal pesos = BigDecimal.ZERO;
+    BigDecimal dolares = BigDecimal.ZERO;
+    BigDecimal subtotalConvertido = BigDecimal.ZERO;
+    for (FichaTrabajoResponse trabajo : activos) {
+      subtotalConvertido = subtotalConvertido.add(trabajo.subtotal());
+      if ("USD".equals(trabajo.monedaOrigen())) {
+        dolares = dolares.add(orZero(trabajo.precioOrigen()).subtract(orZero(trabajo.descuentoOrigen())));
+      } else {
+        pesos = pesos.add(trabajo.subtotal());
+      }
+    }
+    BigDecimal proporcion = subtotalConvertido.signum() > 0
+        ? subtotalConvertido.subtract(orZero(ficha.descuentoGlobal())).max(BigDecimal.ZERO)
+            .divide(subtotalConvertido, MathContext.DECIMAL64)
+        : BigDecimal.ONE;
+    BigDecimal factor = ficha.iva() ? proporcion.multiply(new BigDecimal("1.21")) : proporcion;
+    return new CurrencyTotals(
+        pesos.multiply(factor).add(totalRepuestos).setScale(2, RoundingMode.HALF_UP),
+        dolares.multiply(factor).setScale(2, RoundingMode.HALF_UP));
+  }
+
+  private static BigDecimal orZero(BigDecimal amount) {
+    return amount == null ? BigDecimal.ZERO : amount;
   }
 
   private static void addBrandHeader(Document document) throws Exception {

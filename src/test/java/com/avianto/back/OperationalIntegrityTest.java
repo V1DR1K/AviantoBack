@@ -665,6 +665,26 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void fichaPdfSeparatesPesoAndDollarTotals() throws Exception {
+    UUID fichaId = UUID.randomUUID();
+    Motovehiculo moto = moto(UUID.randomUUID()); moto.patente = "AA123AA"; moto.modelo = "Wave";
+    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-2"; ficha.cliente = cliente(UUID.randomUUID()); ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = new BigDecimal("217800.00"); ficha.descuentoGlobal = new BigDecimal("20000.00"); ficha.iva = true;
+    FichaTrabajo pesos = new FichaTrabajo(); pesos.descripcion = "Service"; pesos.precioAplicado = new BigDecimal("100000.00"); pesos.descuento = BigDecimal.ZERO; pesos.precioOrigen = new BigDecimal("100000.00"); pesos.descuentoOrigen = BigDecimal.ZERO; pesos.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(pesos);
+    FichaTrabajo dolares = new FichaTrabajo(); dolares.descripcion = "Kit importado"; dolares.monedaOrigen = "USD"; dolares.precioAplicado = new BigDecimal("100000.00"); dolares.descuento = BigDecimal.ZERO; dolares.precioOrigen = new BigDecimal("100.00"); dolares.descuentoOrigen = BigDecimal.ZERO; dolares.cotizacionUsd = new BigDecimal("1000"); dolares.referenciaCotizacion = "BLUE"; dolares.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(dolares);
+    when(db.get(Ficha.class, fichaId)).thenReturn(ficha);
+
+    ResponseEntity<byte[]> response = new ApiController(api, mock(AuthService.class)).pdf(fichaId);
+
+    com.lowagie.text.pdf.PdfReader pdf = new com.lowagie.text.pdf.PdfReader(response.getBody());
+    String content = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf).getTextFromPage(1);
+    assertTrue(content.contains("Total en pesos"));
+    assertTrue(content.contains("$ 108.900,00"));
+    assertTrue(content.contains("Total en dólares"));
+    assertTrue(content.contains("USD 108,90"));
+    assertTrue(content.contains("TOTAL CONVERTIDO A PESOS"));
+  }
+
+  @Test
   void fichaPdfIncludesTheLinkedRepuestoSummary() throws Exception {
     UUID fichaId = UUID.randomUUID();
     Motovehiculo moto = moto(UUID.randomUUID()); moto.patente = "AA123AA"; moto.modelo = "Wave";
