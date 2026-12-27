@@ -717,7 +717,7 @@ class OperationalIntegrityTest {
     FichaTrabajo dolares = new FichaTrabajo(); dolares.descripcion = "Kit importado"; dolares.monedaOrigen = "USD"; dolares.precioAplicado = new BigDecimal("100000.00"); dolares.descuento = BigDecimal.ZERO; dolares.precioOrigen = new BigDecimal("100.00"); dolares.descuentoOrigen = BigDecimal.ZERO; dolares.cotizacionUsd = new BigDecimal("1000"); dolares.referenciaCotizacion = "BLUE"; dolares.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(dolares);
     when(db.get(Ficha.class, fichaId)).thenReturn(ficha);
 
-    ResponseEntity<byte[]> response = new ApiController(api, mock(AuthService.class)).pdf(fichaId);
+    ResponseEntity<byte[]> response = new ApiController(api, mock(AuthService.class), new LoginThrottle()).pdf(fichaId);
 
     com.lowagie.text.pdf.PdfReader pdf = new com.lowagie.text.pdf.PdfReader(response.getBody());
     String content = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf).getTextFromPage(1);
