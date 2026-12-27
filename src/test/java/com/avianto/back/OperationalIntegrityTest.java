@@ -720,7 +720,7 @@ class OperationalIntegrityTest {
     when(db.get(Ficha.class, fichaId)).thenReturn(ficha);
     when(db.all(contains("e.ficha.id=:ficha"), eq(RepuestoPedido.class), anyMap())).thenReturn(List.of(pedido));
 
-    ResponseEntity<byte[]> response = new ApiController(api, mock(AuthService.class)).pdf(fichaId);
+    ResponseEntity<byte[]> response = new ApiController(api, mock(AuthService.class), new LoginThrottle()).pdf(fichaId);
 
     assertEquals("application/pdf", response.getHeaders().getContentType().toString());
     assertTrue(response.getBody() != null && response.getBody().length > 100);

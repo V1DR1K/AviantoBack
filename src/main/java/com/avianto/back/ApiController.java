@@ -15,9 +15,9 @@ import java.util.function.Function;
 
 @RestController @RequestMapping("/api")
 public class ApiController {
-  private final ApiService api; private final AuthService auth;
-  ApiController(ApiService api,AuthService auth){this.api=api;this.auth=auth;}
-  @PostMapping("/auth/login") public SessionResponse login(@Valid @RequestBody LoginRequest r){return auth.login(r);}
+  private final ApiService api; private final AuthService auth; private final LoginThrottle throttle;
+  ApiController(ApiService api,AuthService auth,LoginThrottle throttle){this.api=api;this.auth=auth;this.throttle=throttle;}
+  @PostMapping("/auth/login") public SessionResponse login(@Valid @RequestBody LoginRequest r,jakarta.servlet.http.HttpServletRequest request){return throttle.attempt(r.username(),request.getRemoteAddr(),()->auth.login(r));}
   @PostMapping("/auth/refresh") public SessionResponse refresh(@Valid @RequestBody RefreshRequest r){return auth.refresh(r);}
   @PostMapping("/auth/logout") @ResponseStatus(HttpStatus.NO_CONTENT) public void logout(@Valid @RequestBody RefreshRequest r){auth.logout(r);}
   @GetMapping("/auth/me") public UserResponse me(){return auth.me();}

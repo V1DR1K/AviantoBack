@@ -3,7 +3,6 @@ package com.avianto.back;
 import static com.avianto.back.ApiDtos.*;
 import jakarta.persistence.Tuple;
 import jakarta.transaction.Transactional;
-import org.springframework.cache.annotation.*;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -106,10 +105,9 @@ public class ApiService {
     long fichas = db.count("select count(o) from Ficha o where o.cliente.id=:id and o.deletedAt is null", Map.of("id", e.id));
     return new ClientResponse(e.id, e.nombre, e.documento, e.telefono, e.email, e.direccion, e.observaciones, e.activo, motos, fichas, e.createdAt, e.updatedAt);
   }
-  @Cacheable(value = "autocomplete", key = "'clients:' + #q") public List<AutocompleteResponse> clientAutocomplete(String q) {
+  public List<AutocompleteResponse> clientAutocomplete(String q) {
     return db.all("select e from Cliente e where e.deletedAt is null and e.activo=true and (" + SearchNormalizer.jpql("e.nombre") + " like :q or " + SearchNormalizer.jpql("coalesce(e.documento,'')") + " like :q or " + SearchNormalizer.jpql("coalesce(e.telefono,'')") + " like :q) order by e.nombre", Cliente.class, Map.of("q", SearchNormalizer.likePattern(q))).stream().map(e -> new AutocompleteResponse(e.id, e.nombre, e.documento == null ? e.telefono : e.documento)).toList();
   }
-  @CacheEvict(value = "autocomplete", allEntries = true) void clearAutocomplete() {}
 
   // ---------- Motovehículos (propietario por historia, estado derivado de ficha activa) ----------
   public PageResponse<MotorcycleResponse> motorcycles(String q, UUID clientId, UUID brandId, String estado, Boolean activo, boolean deleted, int page, int size, String sort, String dir) {
@@ -177,9 +175,9 @@ public class ApiService {
   public MotorcycleResponse createMotorcycle(MotorcycleRequest r) {
     Motovehiculo e = new Motovehiculo(); e.estadoOperativo = MotoState.DISPONIBLE; e.ingresada = false; e.seccion = null; copy(r, e); db.persist(e);
     if (r.clienteId() != null) assignInitialOwner(e.id, r.clienteId());
-    audit("Motovehículos", "CREAR", e.patente); clearAutocomplete(); return moto(e);
+    audit("Motovehículos", "CREAR", e.patente); return moto(e);
   }
-  public MotorcycleResponse updateMotorcycle(UUID id, MotorcycleRequest r) { Motovehiculo e = db.get(Motovehiculo.class, id); if (e.deletedAt != null) throw new BusinessException(409, "La moto está eliminada"); copy(r, e); touch(e); audit("Motovehículos", "EDITAR", e.patente); clearAutocomplete(); return moto(e); }
+  public MotorcycleResponse updateMotorcycle(UUID id, MotorcycleRequest r) { Motovehiculo e = db.get(Motovehiculo.class, id); if (e.deletedAt != null) throw new BusinessException(409, "La moto está eliminada"); copy(r, e); touch(e); audit("Motovehículos", "EDITAR", e.patente); return moto(e); }
   public MotorcycleResponse ingresarMoto(UUID id, IntakeRequest r) {
     Motovehiculo e = db.get(Motovehiculo.class, id);
     if (!e.activo || e.deletedAt != null) throw new BusinessException(409, "La moto está inactiva");
@@ -265,7 +263,7 @@ public class ApiService {
     Motovehiculo e = db.get(Motovehiculo.class, id);
     if (db.count("select count(f) from Ficha f where f.motovehiculo.id=:id and f.deletedAt is null", Map.of("id", id)) > 0) throw new BusinessException(409, "La moto tiene fichas activas");
     if (db.count("select count(f) from VentaFicha f where f.motovehiculo.id=:id and f.deletedAt is null", Map.of("id", id)) > 0) throw new BusinessException(409, "La moto tiene una ficha de venta");
-    deleted(e); touch(e); audit("Motovehículos", "ELIMINAR", e.patente); clearAutocomplete();
+    deleted(e); touch(e); audit("Motovehículos", "ELIMINAR", e.patente);
   }
   public MotorcycleResponse updateMotoConfig(UUID id, MotoConfigServiceRequest r) {
     Motovehiculo e = db.get(Motovehiculo.class, id);
@@ -318,7 +316,7 @@ public class ApiService {
     }
     audit("VENTAS", "CREAR FICHA", ficha.numero + " · " + moto.patente);
   }
-  @Cacheable(value = "autocomplete", key = "'motorcycles:' + #q") public List<AutocompleteResponse> motorcycleAutocomplete(String q) {
+  public List<AutocompleteResponse> motorcycleAutocomplete(String q) {
     return db.all("select e from Motovehiculo e join e.marca where e.deletedAt is null and e.activo=true and (" + SearchNormalizer.jpql("e.modelo") + " like :q or " + SearchNormalizer.jpql("e.patente") + " like :q) order by e.patente", Motovehiculo.class, Map.of("q", SearchNormalizer.likePattern(q))).stream().limit(15).map(e -> new AutocompleteResponse(e.id, e.patente, e.marca.nombre + " " + e.modelo)).toList();
   }
 
@@ -483,7 +481,6 @@ public class ApiService {
     ficha.finalizadaAt = transferencia.finalizadaAt; ficha.finalizadaPor = actor;
     ficha.motovehiculo.estadoOperativo = MotoState.VENDIDA; ficha.motovehiculo.ingresada = false;
     audit("VENTAS", "COMPLETAR", ficha.numero + " · " + ficha.vendedor.nombre + " -> " + ficha.comprador.nombre);
-    clearAutocomplete();
     return ventaFicha(ficha);
   }
   private VentaFicha ventaFichaForUpdate(UUID id) { return db.getForUpdate(VentaFicha.class, id); }
@@ -1401,7 +1398,7 @@ PropietarioMoto o = propietarioActual(m.id);
   public UserResponse createUser(UserRequest r) {
     if (r.password() == null || r.password().isBlank()) throw new BusinessException(400, "La contraseña es obligatoria para crear usuarios");
     AppUser u = new AppUser(); u.username = r.username().trim().toLowerCase(); u.nombre = r.nombre().trim(); u.email = blank(r.email()); u.rol = rolActivo(r.rolId());
-    u.activo = r.activo() == null || r.activo(); u.passwordHash = encoder.encode(r.password());
+    u.activo = r.activo() == null || r.activo(); assertPuedeOtorgar(u.rol.permisos); u.passwordHash = encoder.encode(r.password());
     db.persist(u); audit("CONFIG", "USERS", u.username); return user(u);
   }
   public UserResponse updateUser(UUID id, UserRequest r) {
@@ -1409,9 +1406,21 @@ PropietarioMoto o = propietarioActual(m.id);
     Rol nuevoRol = rolActivo(r.rolId());
     boolean removesLastAdmin = esAdministrador(u.rol) && (!esAdministrador(nuevoRol) || Boolean.FALSE.equals(r.activo())) && activeAdminCount() <= 1;
     if (removesLastAdmin) throw new BusinessException(409, "Debe existir al menos un administrador activo");
-    u.username = r.username().trim().toLowerCase(); u.nombre = r.nombre().trim(); u.email = blank(r.email()); u.rol = nuevoRol; if (r.activo() != null) u.activo = r.activo(); if (r.password() != null && !r.password().isBlank()) u.passwordHash = encoder.encode(r.password()); audit("CONFIG", "USERS", u.username); return user(u);
+    assertPuedeOtorgar(u.rol.permisos); assertPuedeOtorgar(nuevoRol.permisos);
+    boolean cierraSesiones = (r.password() != null && !r.password().isBlank()) || Boolean.FALSE.equals(r.activo());
+    u.username = r.username().trim().toLowerCase(); u.nombre = r.nombre().trim(); u.email = blank(r.email()); u.rol = nuevoRol; if (r.activo() != null) u.activo = r.activo(); if (r.password() != null && !r.password().isBlank()) u.passwordHash = encoder.encode(r.password()); if (cierraSesiones) revocarSesiones(u.id); audit("CONFIG", "USERS", u.username); return user(u);
   }
-  public void deleteUser(UUID id) { AppUser u = db.get(AppUser.class, id); if (u.id.equals(actorId())) throw new BusinessException(409, "No puede eliminarse a sí mismo"); if (esAdministrador(u.rol) && u.activo && activeAdminCount() <= 1) throw new BusinessException(409, "No puede eliminarse el último administrador activo"); deleted(u); audit("CONFIG", "USERS", "eliminar"); }
+  public void deleteUser(UUID id) { AppUser u = db.get(AppUser.class, id); if (u.id.equals(actorId())) throw new BusinessException(409, "No puede eliminarse a sí mismo"); if (esAdministrador(u.rol) && u.activo && activeAdminCount() <= 1) throw new BusinessException(409, "No puede eliminarse el último administrador activo"); assertPuedeOtorgar(u.rol.permisos); revocarSesiones(u.id); deleted(u); audit("CONFIG", "USERS", "eliminar"); }
+  // Nadie puede dar (ni tocar a quien tenga) permisos que no tiene; Administración no tiene límite.
+  private void assertPuedeOtorgar(Set<String> permisos) {
+    AppUser usuario = actor();
+    if (usuario != null && usuario.rol != null && (esAdministrador(usuario.rol) || usuario.rol.permisos.containsAll(permisos))) return;
+    throw new BusinessException(403, "No podés asignar ni modificar permisos que tu rol no tiene");
+  }
+  private void revocarSesiones(UUID userId) {
+    Instant ahora = Instant.now();
+    db.all("select t from RefreshToken t where t.user.id=:id and t.revokedAt is null", RefreshToken.class, Map.of("id", userId)).forEach(t -> t.revokedAt = ahora);
+  }
   private long activeAdminCount() { return db.count("select count(u) from AppUser u where u.rol.codigo=:codigo and u.activo=true and u.deletedAt is null", Map.of("codigo", Permisos.CODIGO_ADMINISTRACION)); }
   private boolean esAdministrador(Rol rol) { return Permisos.CODIGO_ADMINISTRACION.equals(rol.codigo); }
   private Rol rolActivo(UUID id) { Rol rol = db.get(Rol.class, id); if (rol.deletedAt != null) throw new BusinessException(422, "El rol no existe o fue eliminado"); return rol; }
@@ -1431,7 +1440,8 @@ PropietarioMoto o = propietarioActual(m.id);
     Rol e = new Rol();
     e.codigo = "PERSONALIZADO_" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     e.nombre = validarNombreRol(r.nombre(), null); e.descripcion = blank(r.descripcion()); e.sistema = false;
-    e.permisos.addAll(validarPermisos(r.permisos()));
+    Set<String> permisos = validarPermisos(r.permisos()); assertPuedeOtorgar(permisos);
+    e.permisos.addAll(permisos);
     db.persist(e); audit("ROLES", "CREAR", e.nombre); return rol(e);
   }
   public RolResponse updateRol(UUID id, RolRequest r) {
@@ -1440,6 +1450,7 @@ PropietarioMoto o = propietarioActual(m.id);
     if (esAdministrador(e)) throw new BusinessException(409, "El rol Administración no se puede modificar");
     e.nombre = validarNombreRol(r.nombre(), e.id); e.descripcion = blank(r.descripcion());
     Set<String> permisos = validarPermisos(r.permisos());
+    assertPuedeOtorgar(e.permisos); assertPuedeOtorgar(permisos);
     e.permisos.clear(); e.permisos.addAll(permisos);
     audit("ROLES", "EDITAR", e.nombre); return rol(e);
   }
@@ -1447,6 +1458,7 @@ PropietarioMoto o = propietarioActual(m.id);
     Rol e = db.get(Rol.class, id);
     if (esAdministrador(e) || e.sistema) throw new BusinessException(409, "Los roles de sistema no se pueden eliminar");
     if (db.count("select count(u) from AppUser u where u.rol.id=:rol and u.deletedAt is null", Map.of("rol", e.id)) > 0) throw new BusinessException(409, "Hay usuarios con este rol. Asignales otro rol antes de eliminarlo");
+    assertPuedeOtorgar(e.permisos);
     deleted(e); audit("ROLES", "ELIMINAR", e.nombre);
   }
   private String validarNombreRol(String nombre, UUID excluir) {
