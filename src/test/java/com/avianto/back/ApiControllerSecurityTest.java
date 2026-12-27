@@ -16,7 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.beans.factory.annotation.Autowired;
 
 @WebMvcTest(ApiController.class)
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, LoginThrottle.class})
 @TestPropertySource(properties = "app.cors.allowed-origins=http://localhost")
 class ApiControllerSecurityTest {
   @Autowired private MockMvc mvc;
