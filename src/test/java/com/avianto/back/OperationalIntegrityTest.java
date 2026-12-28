@@ -332,7 +332,7 @@ class OperationalIntegrityTest {
   }
 
   @Test
-  void cancellingFichaReleasesTheMotorcycle() {
+  void cancellingFichaKeepsTheMotorcycleInTheWorkshop() {
     UUID motoId = UUID.randomUUID();
     Motovehiculo moto = moto(motoId);
     Cliente c = cliente(UUID.randomUUID());
@@ -341,8 +341,36 @@ class OperationalIntegrityTest {
 
     api.fichaState(ficha.id, new ApiDtos.StateRequest("Cancelada"));
 
-    assertFalse(moto.ingresada);
-    assertEquals(MotoState.ENTREGADA, moto.estadoOperativo);
+    assertTrue(moto.ingresada);
+    assertEquals(MotoState.INGRESADA_TALLER, moto.estadoOperativo);
+  }
+
+  @Test
+  void onlyOrdersInProgressBlockRemovingTheMotorcycle() {
+    UUID motoId = UUID.randomUUID();
+    Motovehiculo moto = moto(motoId);
+    when(db.getForUpdate(Motovehiculo.class, motoId)).thenReturn(moto);
+
+    api.sacarMotoDelTaller(motoId, true);
+
+    var query = org.mockito.ArgumentCaptor.forClass(String.class);
+    verify(db, atLeastOnce()).count(query.capture(), anyMap());
+    assertTrue(query.getAllValues().stream().anyMatch(q -> q.contains("from RepuestoPedido r") && q.contains("r.estado = com.avianto.back.RepuestoPedidoState.EN_CURSO")));
+  }
+
+  @Test
+  void savingAFichaSomeoneElseChangedIsRejectedWithoutTouchingIt() {
+    Ficha ficha = fichaParaPago("100.00");
+    String abierta = ApiService.revisionContenido(ficha);
+    FichaTrabajo agregado = new FichaTrabajo(); agregado.ficha = ficha; agregado.descripcion = "Agregado por otra persona"; agregado.estadoTrabajo = TrabajoState.PENDIENTE;
+    ficha.trabajos.add(agregado);
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    var request = new ApiDtos.FichaRequest(ficha.cliente.id, ficha.motovehiculo.id, null, null, null, null, null, BigDecimal.ZERO, false, List.of(), abierta);
+
+    BusinessException error = assertThrows(BusinessException.class, () -> api.updateFicha(ficha.id, request));
+
+    assertEquals("FICHA_MODIFICADA", error.code);
+    assertEquals(TrabajoState.PENDIENTE, agregado.estadoTrabajo);
   }
 
   @Test
