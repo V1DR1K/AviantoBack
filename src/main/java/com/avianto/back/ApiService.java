@@ -7,6 +7,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import java.math.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -250,7 +253,7 @@ public class ApiService {
   private VentaFicha ventaActiva(UUID motoId) { return db.one("select e from VentaFicha e where e.motovehiculo.id=:moto and e.deletedAt is null and e.canceladaAt is null and e.finalizadaAt is null", VentaFicha.class, Map.of("moto", motoId)); }
   private void assertNoOpenWorkshopRecords(UUID motoId) {
     if (db.count("select count(f) from Ficha f where f.motovehiculo.id=:moto and f.deletedAt is null and f.estado not in (com.avianto.back.FichaState.ENTREGADA, com.avianto.back.FichaState.CANCELADA)", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene una ficha de Taller abierta");
-    if (db.count("select count(r) from RepuestoPedido r where r.motovehiculo.id=:moto and r.deletedAt is null and r.estado <> com.avianto.back.RepuestoPedidoState.CANCELADO", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene pedidos de repuestos activos");
+    if (db.count("select count(r) from RepuestoPedido r where r.motovehiculo.id=:moto and r.deletedAt is null and r.estado = com.avianto.back.RepuestoPedidoState.EN_CURSO", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene pedidos de repuestos en curso");
     if (db.count("select count(p) from Pago p where p.ficha.motovehiculo.id=:moto and p.ficha.deletedAt is null and p.ficha.estado not in (com.avianto.back.FichaState.ENTREGADA, com.avianto.back.FichaState.CANCELADA) and p.anuladoAt is null", Map.of("moto", motoId)) > 0 || db.count("select count(p) from Pago p where p.repuestoPedido.motovehiculo.id=:moto and p.repuestoPedido.estado not in (com.avianto.back.RepuestoPedidoState.COMPLETADO, com.avianto.back.RepuestoPedidoState.CANCELADO) and p.anuladoAt is null", Map.of("moto", motoId)) > 0) throw new BusinessException(409, "La moto tiene pagos registrados en operaciones abiertas");
   }
   public MotorcycleResponse completarVenta(UUID id) {
@@ -640,7 +643,7 @@ PropietarioMoto o = propietarioActual(m.id);
     audit("Fichas", "CREAR", e.numero);
     return ficha(e);
   }
-  public FichaResponse updateFicha(UUID id, FichaRequest r) { Ficha e = db.getForUpdate(Ficha.class, id); assertEditable(e); if (!e.cliente.id.equals(r.clienteId()) || !e.motovehiculo.id.equals(r.motoId())) throw new BusinessException(409, "El cliente y la moto de una ficha existente no pueden cambiarse"); copy(r, e); requireAtLeastOneTrabajo(e); recalcFichaPayment(e); if (e.estado != FichaState.ENTREGADA) { requireTallerIngresada(e.motovehiculo); assertNoOpenFicha(e.motovehiculo.id, e.id); } if (e.estado == FichaState.PENDIENTE) e.motovehiculo.estadoOperativo = MotoState.PENDIENTE; audit("Fichas", "EDITAR", e.numero); return ficha(e); }
+  public FichaResponse updateFicha(UUID id, FichaRequest r) { Ficha e = db.getForUpdate(Ficha.class, id); assertEditable(e); if (r.revision() != null && !r.revision().equals(revisionContenido(e))) throw new BusinessException(409, "Otra persona cambió esta ficha mientras la editabas", "FICHA_MODIFICADA"); if (!e.cliente.id.equals(r.clienteId()) || !e.motovehiculo.id.equals(r.motoId())) throw new BusinessException(409, "El cliente y la moto de una ficha existente no pueden cambiarse"); copy(r, e); requireAtLeastOneTrabajo(e); recalcFichaPayment(e); if (e.estado != FichaState.ENTREGADA) { requireTallerIngresada(e.motovehiculo); assertNoOpenFicha(e.motovehiculo.id, e.id); } if (e.estado == FichaState.PENDIENTE) e.motovehiculo.estadoOperativo = MotoState.PENDIENTE; audit("Fichas", "EDITAR", e.numero); return ficha(e); }
   public void deleteFicha(UUID id) {
     Ficha e = db.getForUpdate(Ficha.class, id);
     if (e.deletedAt != null) throw new BusinessException(409, "La ficha ya está eliminada");
@@ -757,7 +760,7 @@ PropietarioMoto o = propietarioActual(m.id);
     if (requests == null) throw new BusinessException(400, "La ficha debe tener al menos un trabajo");
     List<FichaTrabajo> old = new ArrayList<>(e.trabajos);
     Set<UUID> retained = new HashSet<>();
-    for (FichaTrabajoRequest request : requests) {
+    for (FichaTrabajoRequest request : requests.stream().sorted(Comparator.comparing((FichaTrabajoRequest x) -> x.id() == null)).toList()) {
       FichaTrabajo t = request.id() == null ? old.stream().filter(x -> !retained.contains(x.id) && x.estadoTrabajo != TrabajoState.CANCELADO && x.descripcion.equalsIgnoreCase(request.descripcion().trim())).findFirst().orElse(null) : old.stream().filter(x -> x.id.equals(request.id())).findFirst().orElse(null);
       if (request.id() != null && t == null) throw new NotFoundException("El trabajo no existe");
       if (t == null) { t = new FichaTrabajo(); t.ficha = e; e.trabajos.add(t); }
@@ -862,13 +865,29 @@ PropietarioMoto o = propietarioActual(m.id);
   private boolean validTrabajoTransition(TrabajoState current, TrabajoState next) { return (current == TrabajoState.PENDIENTE && (next == TrabajoState.REALIZADO || next == TrabajoState.CANCELADO)) || (current == TrabajoState.REALIZADO && (next == TrabajoState.PENDIENTE || next == TrabajoState.CANCELADO)); }
   private boolean fichaOperativaEnTaller(FichaState estado) { return estado != FichaState.ENTREGADA && estado != FichaState.CANCELADA; }
   private MotoState motoStateForFicha(FichaState estado) { return switch (estado) { case PENDIENTE -> MotoState.PENDIENTE; case EN_PROCESO -> MotoState.EN_PROCESO; case REVISION -> MotoState.REVISION; case TERMINADA -> MotoState.TERMINADA; case ENTREGADA, CANCELADA -> MotoState.ENTREGADA; }; }
-  private void syncMotoAfterFichaCancellation(Ficha ficha) { ficha.motovehiculo.ingresada = false; ficha.motovehiculo.estadoOperativo = MotoState.ENTREGADA; touch(ficha.motovehiculo); }
+  private void syncMotoAfterFichaCancellation(Ficha ficha) { ficha.motovehiculo.ingresada = true; ficha.motovehiculo.estadoOperativo = MotoState.INGRESADA_TALLER; touch(ficha.motovehiculo); }
   private boolean trabajosFinalizados(Ficha e) { return !e.trabajos.isEmpty() && e.trabajos.stream().allMatch(x -> x.estadoTrabajo == TrabajoState.REALIZADO || x.estadoTrabajo == TrabajoState.CANCELADO); }
   private FichaResponse ficha(Ficha e) {
     List<FichaTrabajoResponse> lines = e.trabajos.stream().map(t -> new FichaTrabajoResponse(t.id, t.descripcion, t.precioAplicado, t.descuento, t.subtotal, t.estadoTrabajo.label(), t.observacionTrabajo, t.completadoAt, t.completadoPor, t.monedaOrigen, t.precioOrigen, t.descuentoOrigen, t.cotizacionUsd, t.referenciaCotizacion, t.fechaCotizacion, t.descuentoPorcentaje)).toList();
     List<PhotoResponse> fotos = e.fotos.stream().map(f -> photo(e.id, f)).toList();
     BigDecimal cobrado = montoCobrado(e.pagos);
-    return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos, e.deletedAt != null);
+    return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos, e.deletedAt != null, revisionContenido(e));
+  }
+  // Huella de lo que se edita en el formulario. Si cambió desde que se abrió la ficha, guardar pisaría el trabajo de otra persona.
+  // No incluye estado, pagos ni fotos: el formulario no los sobrescribe.
+  static String revisionContenido(Ficha e) {
+    StringBuilder s = new StringBuilder();
+    huella(s, e.fechaIngreso, e.fechaEntregaEstimada, e.kilometrajeIngreso, e.vencimiento, e.observaciones, e.descuentoGlobal, e.iva);
+    e.trabajos.stream().sorted(Comparator.comparing((FichaTrabajo t) -> t.id)).forEach(t ->
+        huella(s, t.id, t.descripcion, t.monedaOrigen, t.precioOrigen, t.descuentoOrigen, t.descuentoPorcentaje, t.precioAplicado, t.estadoTrabajo, t.observacionTrabajo));
+    try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.toString().getBytes(StandardCharsets.UTF_8))); }
+    catch (NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+  }
+  private static void huella(StringBuilder s, Object... valores) {
+    for (Object v : valores) {
+      String texto = v == null ? "" : v instanceof BigDecimal n ? n.stripTrailingZeros().toPlainString() : v.toString();
+      s.append(texto.length()).append(':').append(texto);
+    }
   }
   public FichaResponse addTrabajo(UUID id, FichaTrabajoRequest r) { Ficha e = db.get(Ficha.class, id); assertEditable(e); applyTrabajo(e, r, null); recalc(e); recalcFichaPayment(e); audit("Fichas", "TRABAJO", e.numero); return ficha(e); }
   public FichaResponse updateTrabajo(UUID id, UUID trabajoId, FichaTrabajoRequest r) {
@@ -1565,7 +1584,7 @@ PropietarioMoto o = propietarioActual(m.id);
     List<String> states = List.of("Ingresada Taller", "Pendiente", "En proceso", "En revisión", "Terminada", "Entregada");
     states.forEach(state -> buckets.put(state, new ArrayList<>()));
     for (Motovehiculo moto : db.all("select e from Motovehiculo e join e.marca where e.deletedAt is null and e.activo=true and e.seccion = com.avianto.back.MotoSection.TALLER", Motovehiculo.class, Map.of())) {
-      Ficha ficha = db.one("select f from Ficha f where f.motovehiculo.id=:moto and f.deletedAt is null order by f.fechaIngreso desc nulls last, f.createdAt desc", Ficha.class, Map.of("moto", moto.id));
+      Ficha ficha = db.one("select f from Ficha f where f.motovehiculo.id=:moto and f.deletedAt is null and f.estado <> com.avianto.back.FichaState.CANCELADA order by f.fechaIngreso desc nulls last, f.createdAt desc", Ficha.class, Map.of("moto", moto.id));
       String state = estadoMoto(moto);
       if (!buckets.containsKey(state)) state = moto.ingresada ? "Ingresada Taller" : "Entregada";
       buckets.get(state).add(new TallerMotoResponse(moto.id, moto.patente, moto.marca.nombre + " " + moto.modelo, propietarioActual(moto.id) == null ? null : propietarioActual(moto.id).cliente.nombre, moto.kilometraje, ficha == null ? null : ficha.id, ficha == null ? null : ficha.numero, state, ficha == null ? null : ficha.fechaIngreso, moto.imagenActualizadaAt, moto.anio));
