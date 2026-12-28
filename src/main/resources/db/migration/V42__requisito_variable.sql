@@ -1,0 +1,2 @@
+ALTER TABLE venta_checklist_plantilla ADD COLUMN variable BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE ficha_venta_item ADD COLUMN variable BOOLEAN NOT NULL DEFAULT FALSE;

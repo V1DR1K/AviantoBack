@@ -311,7 +311,7 @@ public class ApiService {
     VentaFicha ficha = new VentaFicha(); ficha.numero = "V-" + db.nextVal("ficha_venta_numero_seq"); ficha.motovehiculo = moto; ficha.vendedor = vendedor.cliente;
     db.persist(ficha);
     for (VentaChecklistPlantilla plantilla : db.all("select e from VentaChecklistPlantilla e where e.deletedAt is null and e.activo=true order by e.orden, e.etiqueta", VentaChecklistPlantilla.class, Map.of())) {
-      VentaFichaItem item = new VentaFichaItem(); item.fichaVenta = ficha; item.etiqueta = plantilla.etiqueta; item.orden = plantilla.orden; item.obligatorio = plantilla.obligatorio;
+      VentaFichaItem item = new VentaFichaItem(); item.fichaVenta = ficha; item.etiqueta = plantilla.etiqueta; item.orden = plantilla.orden; item.obligatorio = plantilla.obligatorio; item.variable = plantilla.variable;
       ficha.items.add(item); db.persist(item);
     }
     audit("VENTAS", "CREAR FICHA", ficha.numero + " · " + moto.patente);
@@ -415,8 +415,8 @@ public class ApiService {
   public void deleteVentaChecklistPlantilla(UUID id) {
     VentaChecklistPlantilla e = db.get(VentaChecklistPlantilla.class, id); deleted(e); audit("VENTAS", "ELIMINAR PLANTILLA", e.etiqueta);
   }
-  private void copyVentaChecklistPlantilla(VentaChecklistPlantillaRequest r, VentaChecklistPlantilla e) { e.etiqueta = r.etiqueta().trim(); e.orden = r.orden(); e.obligatorio = r.obligatorio(); if (r.activo() != null) e.activo = r.activo(); }
-  private VentaChecklistPlantillaResponse ventaChecklistPlantilla(VentaChecklistPlantilla e) { return new VentaChecklistPlantillaResponse(e.id, e.etiqueta, e.orden, e.obligatorio, e.activo, e.createdAt, e.updatedAt); }
+  private void copyVentaChecklistPlantilla(VentaChecklistPlantillaRequest r, VentaChecklistPlantilla e) { e.etiqueta = r.etiqueta().trim(); e.orden = r.orden(); e.variable = Boolean.TRUE.equals(r.variable()); e.obligatorio = r.obligatorio() && !e.variable; if (r.activo() != null) e.activo = r.activo(); }
+  private VentaChecklistPlantillaResponse ventaChecklistPlantilla(VentaChecklistPlantilla e) { return new VentaChecklistPlantillaResponse(e.id, e.etiqueta, e.orden, e.obligatorio, e.activo, e.createdAt, e.updatedAt, e.variable); }
   public VentaFichaResponse updateVentaChecklistItem(UUID fichaId, UUID itemId, VentaChecklistItemRequest r) {
     VentaFicha ficha = ventaFichaForUpdate(fichaId); assertVentaMutable(ficha);
     VentaFichaItem item = ficha.items.stream().filter(i -> i.id.equals(itemId)).findFirst().orElseThrow(() -> new NotFoundException("Ítem de venta inexistente"));
@@ -518,16 +518,17 @@ public class ApiService {
       if (existente != null) {
         existente.orden = plantilla.orden;
         existente.obligatorio = plantilla.obligatorio;
+        existente.variable = plantilla.variable;
         continue;
       }
-      VentaFichaItem item = new VentaFichaItem(); item.fichaVenta = ficha; item.etiqueta = plantilla.etiqueta; item.orden = plantilla.orden; item.obligatorio = plantilla.obligatorio;
+      VentaFichaItem item = new VentaFichaItem(); item.fichaVenta = ficha; item.etiqueta = plantilla.etiqueta; item.orden = plantilla.orden; item.obligatorio = plantilla.obligatorio; item.variable = plantilla.variable;
       ficha.items.add(item); db.persist(item);
     }
   }
   private boolean obligatoriosCompletos(VentaFicha ficha) { return !ficha.items.isEmpty() && ficha.items.stream().filter(i -> i.obligatorio).allMatch(i -> i.estado == VentaChecklistState.REALIZADO); }
   private boolean citaCompleta(TransferenciaMoto transferencia) { return transferencia.citaFecha != null && transferencia.citaHora != null && transferencia.citaLugar != null && !transferencia.citaLugar.isBlank(); }
   private VentaFichaResponse ventaFicha(VentaFicha ficha) {
-    List<VentaFichaItemResponse> items = ficha.items.stream().sorted(Comparator.comparingInt(i -> i.orden)).map(i -> new VentaFichaItemResponse(i.id, i.etiqueta, i.orden, i.obligatorio, i.estado.label(), i.realizadoAt, i.realizadoPor == null ? null : i.realizadoPor.nombre)).toList();
+    List<VentaFichaItemResponse> items = ficha.items.stream().sorted(Comparator.comparingInt(i -> i.orden)).map(i -> new VentaFichaItemResponse(i.id, i.etiqueta, i.orden, i.obligatorio, i.estado.label(), i.realizadoAt, i.realizadoPor == null ? null : i.realizadoPor.nombre, i.variable)).toList();
     TransferenciaMoto transferencia = ficha.transferencia;
     VentaTransferenciaResponse transferenciaDto = transferencia == null ? null : new VentaTransferenciaResponse(transferencia.id, transferencia.fechaTransferencia, transferencia.citaFecha, transferencia.citaHora, transferencia.citaLugar, transferencia.asistenciaAt, transferencia.asistenciaPor == null ? null : transferencia.asistenciaPor.nombre, transferencia.canceladaAt, transferencia.canceladaPor == null ? null : transferencia.canceladaPor.nombre, transferencia.finalizadaAt, transferencia.finalizadaPor == null ? null : transferencia.finalizadaPor.nombre, transferencia.createdAt);
     return new VentaFichaResponse(ficha.id, ficha.numero, ficha.motovehiculo.id, ficha.motovehiculo.patente, ficha.motovehiculo.marca.nombre + " " + ficha.motovehiculo.modelo, ficha.vendedor.id, ficha.vendedor.nombre, ficha.comprador == null ? null : ficha.comprador.id, ficha.comprador == null ? null : ficha.comprador.nombre, ficha.canceladaAt != null ? "Cancelada" : ficha.finalizadaAt != null ? "Vendida" : estadoMoto(ficha.motovehiculo), obligatoriosCompletos(ficha), ficha.finalizadaAt, ficha.finalizadaPor == null ? null : ficha.finalizadaPor.nombre, ficha.canceladaAt, ficha.canceladaPor == null ? null : ficha.canceladaPor.nombre, ficha.canceladaMotivo, items, transferenciaDto, ficha.createdAt, ficha.updatedAt);
@@ -1569,7 +1570,7 @@ PropietarioMoto o = propietarioActual(m.id);
       if (!buckets.containsKey(state)) state = moto.ingresada ? "Ingresada Taller" : "Entregada";
       buckets.get(state).add(new TallerMotoResponse(moto.id, moto.patente, moto.marca.nombre + " " + moto.modelo, propietarioActual(moto.id) == null ? null : propietarioActual(moto.id).cliente.nombre, moto.kilometraje, ficha == null ? null : ficha.id, ficha == null ? null : ficha.numero, state, ficha == null ? null : ficha.fechaIngreso, moto.imagenActualizadaAt, moto.anio));
     }
-    List<TallerEstadoResponse> estados = buckets.entrySet().stream().map(entry -> new TallerEstadoResponse(entry.getKey(), entry.getValue().stream().limit(100).toList())).toList();
+    List<TallerEstadoResponse> estados = buckets.entrySet().stream().map(entry -> new TallerEstadoResponse(entry.getKey(), entry.getValue())).toList();
     return new TallerResponse(estados);
   }
   public DashboardFichasResponse dashboardFichas() {
@@ -1577,7 +1578,7 @@ PropietarioMoto o = propietarioActual(m.id);
     for (Ficha f : db.all("select f from Ficha f where f.deletedAt is null order by f.fechaIngreso desc nulls last, f.createdAt desc", Ficha.class, Map.of())) {
       buckets.computeIfAbsent(f.estado, k -> new ArrayList<>()).add(new DashboardFichaResponse(f.id, f.numero, f.cliente.nombre, f.motovehiculo.marca.nombre + " " + f.motovehiculo.modelo, f.motovehiculo.patente, f.estado.label(), f.total, f.fechaIngreso, f.motovehiculo.id, f.motovehiculo.imagenActualizadaAt, f.motovehiculo.anio));
     }
-    List<DashboardFichaEstadoResponse> estados = Arrays.stream(FichaState.values()).map(s -> new DashboardFichaEstadoResponse(s.label(), buckets.getOrDefault(s, List.of()).stream().limit(100).toList())).toList();
+    List<DashboardFichaEstadoResponse> estados = Arrays.stream(FichaState.values()).map(s -> new DashboardFichaEstadoResponse(s.label(), buckets.getOrDefault(s, List.of()))).toList();
     return new DashboardFichasResponse(estados);
   }
   public VentaResponse ventas() {
@@ -1590,6 +1591,6 @@ PropietarioMoto o = propietarioActual(m.id);
       PropietarioMoto owner = propietarioActual(moto.id);
       buckets.get(state).add(new VentaMotoResponse(moto.id, moto.patente, moto.marca.nombre + " " + moto.modelo, owner == null ? null : owner.cliente.nombre, moto.kilometraje, state, null, moto.imagenActualizadaAt, moto.anio));
     }
-    return new VentaResponse(buckets.entrySet().stream().map(entry -> new VentaEstadoResponse(entry.getKey(), entry.getValue().stream().limit(100).toList())).toList());
+    return new VentaResponse(buckets.entrySet().stream().map(entry -> new VentaEstadoResponse(entry.getKey(), entry.getValue())).toList());
   }
 }
