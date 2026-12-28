@@ -95,9 +95,21 @@ public class ApiService {
   public ClientResponse updateClient(UUID id, ClientRequest r) { Cliente e = db.get(Cliente.class, id); copy(r, e); audit("Clientes", "EDITAR", e.nombre); return client(e); }
   public void deleteClient(UUID id) {
     Cliente e = db.get(Cliente.class, id);
-    if (db.count("select count(p) from PropietarioMoto p where p.cliente.id=:id and p.fechaHasta is null and p.deletedAt is null", Map.of("id", id)) > 0) throw new BusinessException(409, "El cliente tiene motos activas");
-    if (db.count("select count(f) from VentaFicha f where f.comprador.id=:id and f.finalizadaAt is null and f.canceladaAt is null and f.deletedAt is null", Map.of("id", id)) > 0) throw new BusinessException(409, "El cliente es comprador prospectivo de una venta activa");
+    if (e.deletedAt != null) throw new BusinessException(409, "El cliente ya está eliminado");
+    List<String> registros = registrosDelCliente(id);
+    if (!registros.isEmpty()) throw new BusinessException(409, "No se puede eliminar: el cliente tiene " + String.join(", ", registros));
     deleted(e); audit("Clientes", "ELIMINAR", e.nombre);
+  }
+  // Un cliente solo se elimina si no figura en ningún registro vigente, actual o histórico. Lo eliminado no cuenta.
+  private List<String> registrosDelCliente(UUID id) {
+    Map<String,Object> ps = Map.of("id", id);
+    Map<String,String> consultas = new LinkedHashMap<>();
+    consultas.put("motos a su nombre o en su historial", "select count(p) from PropietarioMoto p where p.cliente.id=:id and p.deletedAt is null and p.motovehiculo.deletedAt is null");
+    consultas.put("fichas", "select count(f) from Ficha f where f.cliente.id=:id and f.deletedAt is null");
+    consultas.put("pedidos de repuestos", "select count(r) from RepuestoPedido r where r.cliente.id=:id and r.deletedAt is null");
+    consultas.put("ventas", "select count(v) from VentaFicha v left join v.comprador c where (v.vendedor.id=:id or c.id=:id) and v.deletedAt is null");
+    consultas.put("transferencias", "select count(t) from TransferenciaMoto t where (t.clienteAnterior.id=:id or t.clienteNuevo.id=:id) and t.deletedAt is null");
+    return consultas.entrySet().stream().filter(consulta -> db.count(consulta.getValue(), ps) > 0).map(Map.Entry::getKey).toList();
   }
   private void copy(ClientRequest r, Cliente e) {
     String documento = r.documento().trim();
