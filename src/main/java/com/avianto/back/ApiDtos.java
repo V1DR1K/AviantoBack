@@ -18,7 +18,7 @@ public final class ApiDtos {
   public record NameRequest(@NotBlank @Size(max=120) String nombre, Boolean activo) {}
   public record NamedResponse(UUID id, String nombre, boolean activo, Instant createdAt, Instant updatedAt) {}
   public record UserRequest(@NotBlank String username, @NotBlank String nombre, @Email String email, @NotNull UUID rolId, Boolean activo, @Size(min=8,max=100) String password) {}
-  public record UserResponse(UUID id, String nombre, String email, String rol, UUID rolId, String rolNombre, List<String> permisos, boolean activo, Instant createdAt, Instant updatedAt) {}
+  public record UserResponse(UUID id, String username, String nombre, String email, String rol, UUID rolId, String rolNombre, List<String> permisos, boolean activo, Instant createdAt, Instant updatedAt) {}
   public record RolRequest(@NotBlank @Size(max=80) String nombre, @Size(max=255) String descripcion, @NotNull List<String> permisos) {}
   public record RolResponse(UUID id, String codigo, String nombre, String descripcion, boolean sistema, boolean editable, long usuarios, List<String> permisos, Instant updatedAt) {}
   public record PermisoItemResponse(String codigo, String etiqueta) {}

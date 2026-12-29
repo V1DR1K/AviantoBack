@@ -73,6 +73,17 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void noSeEliminaUnaMarcaEnUso() {
+    UUID id = UUID.randomUUID();
+    MarcaMoto marca = new MarcaMoto();
+    when(db.get(MarcaMoto.class, id)).thenReturn(marca);
+    when(db.count(anyString(), anyMap())).thenReturn(1L);
+
+    assertThrows(BusinessException.class, () -> api.deleteBrand(id));
+    assertNull(marca.deletedAt);
+  }
+
+  @Test
   void plazoDesdeEntregaYExcepcionAdministrativa() {
     Ficha ficha = fichaParaPago("100.00");
     ficha.fechaCierre = java.time.Instant.EPOCH;
