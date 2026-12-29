@@ -55,6 +55,24 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void trabajoQuitadoNoVuelveEnLaFichaPeroQuedaGuardado() {
+    Ficha ficha = fichaParaPago("100.00");
+    FichaTrabajo quitado = new FichaTrabajo();
+    quitado.id = UUID.randomUUID();
+    quitado.ficha = ficha;
+    quitado.descripcion = "Quitado";
+    quitado.estadoTrabajo = TrabajoState.CANCELADO;
+    ficha.trabajos.add(quitado);
+    when(db.get(Ficha.class, ficha.id)).thenReturn(ficha);
+
+    var response = api.ficha(ficha.id);
+
+    assertFalse(response.trabajos().stream().anyMatch(t -> t.id().equals(quitado.id)));
+    assertEquals(ficha.trabajos.size() - 1, response.trabajos().size());
+    assertTrue(ficha.trabajos.contains(quitado));
+  }
+
+  @Test
   void plazoDesdeEntregaYExcepcionAdministrativa() {
     Ficha ficha = fichaParaPago("100.00");
     ficha.fechaCierre = java.time.Instant.EPOCH;
