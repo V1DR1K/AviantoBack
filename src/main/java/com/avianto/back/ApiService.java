@@ -569,6 +569,7 @@ public class ApiService {
     if (fecha.isAfter(today())) throw new BusinessException(422, "La fecha del service no puede ser futura");
     Ficha ficha = req.fichaId() == null ? null : db.get(Ficha.class, req.fichaId());
     assertValidFichaLink(ficha, m, "El service");
+    if (!fecha.isBefore(today()) && m.kilometraje != null && req.kilometraje() < m.kilometraje) throw new BusinessException(409, "El kilometraje no puede ser menor al actual de la moto (" + m.kilometraje + " km)");
     ServiceMoto e = new ServiceMoto();
     e.motovehiculo = m; e.ficha = ficha;
     e.kilometraje = req.kilometraje(); e.fecha = fecha; e.observaciones = blank(req.observaciones()); e.realizadoPor = actor();

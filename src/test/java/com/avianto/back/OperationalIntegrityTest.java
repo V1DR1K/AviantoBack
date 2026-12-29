@@ -361,6 +361,19 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void serviceOfTodayRejectsFewerKilometresThanTheMotorcycle() {
+    UUID motoId = UUID.randomUUID();
+    Motovehiculo moto = moto(motoId);
+    moto.kilometraje = 5000;
+    when(db.get(Motovehiculo.class, motoId)).thenReturn(moto);
+
+    BusinessException error = assertThrows(BusinessException.class, () -> api.addService(motoId, new ApiDtos.ServiceRequest(null, 10, null, null)));
+
+    assertTrue(error.getMessage().contains("5000"));
+    verify(db, org.mockito.Mockito.never()).persist(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
   void cancellingFichaKeepsTheMotorcycleInTheWorkshop() {
     UUID motoId = UUID.randomUUID();
     Motovehiculo moto = moto(motoId);
