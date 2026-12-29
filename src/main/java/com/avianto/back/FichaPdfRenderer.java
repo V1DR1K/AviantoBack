@@ -372,6 +372,7 @@ final class FichaPdfRenderer {
     PdfPCell cell = new PdfPCell(phrase);
     cell.setBackgroundColor(SURFACE);
     cell.setBorderColor(GRID);
+    cell.setLeading(12, 0); // Separa la etiqueta del valor para que no se encimen.
     cell.setPadding(8);
     cell.setMinimumHeight(38);
     table.addCell(cell);
@@ -384,6 +385,7 @@ final class FichaPdfRenderer {
     PdfPCell cell = new PdfPCell(phrase);
     cell.setBackgroundColor(SURFACE);
     cell.setBorderColor(GRID);
+    cell.setLeading(12, 0); // Separa la etiqueta del valor para que no se encimen.
     cell.setPadding(7);
     table.addCell(cell);
   }
