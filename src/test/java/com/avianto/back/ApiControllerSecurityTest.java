@@ -155,4 +155,18 @@ class ApiControllerSecurityTest {
 
     verifyNoInteractions(api);
   }
+
+  @Test
+  @WithMockUser(authorities = {"PERM_fichas.ver"})
+  void listingDeletedFichasRequiresDeletePermission() throws Exception {
+    mvc.perform(get("/api/fichas").param("estado", "Eliminadas")).andExpect(status().isForbidden());
+    mvc.perform(get("/api/fichas").param("includeDeleted", "true")).andExpect(status().isForbidden());
+    mvc.perform(get("/api/fichas")).andExpect(status().isOk());
+  }
+
+  @Test
+  @WithMockUser(authorities = {"PERM_fichas.ver", "PERM_fichas.eliminar"})
+  void userWithDeletePermissionListsDeletedFichas() throws Exception {
+    mvc.perform(get("/api/fichas").param("estado", "Eliminadas")).andExpect(status().isOk());
+  }
 }

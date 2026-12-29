@@ -1152,7 +1152,7 @@ PropietarioMoto o = propietarioActual(m.id);
     if (r.fichaTrabajoId() != null) {
       if (e.ficha == null) throw new BusinessException(422, "Un ítem con trabajo requiere una ficha asociada");
       i.fichaTrabajo = db.get(FichaTrabajo.class, r.fichaTrabajoId());
-      if (!i.fichaTrabajo.ficha.id.equals(e.ficha.id) || i.fichaTrabajo.estadoTrabajo == TrabajoState.CANCELADO) throw new BusinessException(422, "El trabajo no pertenece a una ficha válida del pedido");
+      if (!i.fichaTrabajo.ficha.id.equals(e.ficha.id) || trabajoQuitadoSinVinculo(e, i.fichaTrabajo)) throw new BusinessException(422, "El trabajo no pertenece a una ficha válida del pedido");
     }
     i.descripcion = r.descripcion().trim(); i.tipo = r.tipo(); i.cantidad = r.cantidad() == null ? BigDecimal.ONE : r.cantidad(); i.precio = money(r.precio());
     i.porcentajeGanancia = GANANCIA_REPUESTOS_PCT;
@@ -1177,13 +1177,15 @@ PropietarioMoto o = propietarioActual(m.id);
     if (r.fichaTrabajoId() != null) {
       if (item.pedido.ficha == null) throw new BusinessException(422, "Un ítem con trabajo requiere una ficha asociada");
       FichaTrabajo trabajo = db.get(FichaTrabajo.class, r.fichaTrabajoId());
-      if (!trabajo.ficha.id.equals(item.pedido.ficha.id) || trabajo.estadoTrabajo == TrabajoState.CANCELADO) throw new BusinessException(422, "El trabajo no pertenece a una ficha válida del pedido");
+      if (!trabajo.ficha.id.equals(item.pedido.ficha.id) || trabajoQuitadoSinVinculo(item.pedido, trabajo)) throw new BusinessException(422, "El trabajo no pertenece a una ficha válida del pedido");
       item.fichaTrabajo = trabajo;
     } else item.fichaTrabajo = null;
     RepuestoItemState next = r.estado() == null || r.estado().isBlank() ? item.estado : RepuestoItemState.of(r.estado());
     if (next != item.estado && !validRepuestoItemTransition(item.estado, next)) throw new BusinessException(422, "Transición de ítem inválida");
     item.descripcion = r.descripcion().trim(); item.tipo = r.tipo(); item.cantidad = r.cantidad() == null ? BigDecimal.ONE : r.cantidad(); item.precio = money(r.precio()); fijarPrecios(item); item.estado = next; item.observaciones = blank(r.observaciones());
   }
+  // Un pedido que ya tenía un ítem ligado al trabajo se puede seguir guardando aunque el trabajo se haya quitado de la ficha.
+  private boolean trabajoQuitadoSinVinculo(RepuestoPedido pedido, FichaTrabajo trabajo) { return trabajo.estadoTrabajo == TrabajoState.CANCELADO && pedido.items.stream().noneMatch(x -> x.fichaTrabajo != null && x.fichaTrabajo.id.equals(trabajo.id)); }
   private boolean validRepuestoItemTransition(RepuestoItemState current, RepuestoItemState next) { return (current == RepuestoItemState.PENDIENTE_DE_PEDIR && (next == RepuestoItemState.PEDIDO || next == RepuestoItemState.CANCELADO)) || (current == RepuestoItemState.PEDIDO && (next == RepuestoItemState.RECIBIDO || next == RepuestoItemState.CANCELADO)) || (current == RepuestoItemState.RECIBIDO && (next == RepuestoItemState.ENTREGADO || next == RepuestoItemState.CANCELADO)); }
   private void recalcRepuesto(RepuestoPedido e) { e.total = money(e.items.stream().filter(x -> x.estado != RepuestoItemState.CANCELADO).map(x -> x.subtotalVenta).reduce(BigDecimal.ZERO, BigDecimal::add)); }
   private RepuestoResponse repuesto(RepuestoPedido e) {
