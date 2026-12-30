@@ -80,46 +80,29 @@ final class FichaPdfRenderer {
       document.add(observations);
     }
 
-    addSectionHeading(document, "Trabajos y servicios");
-    PdfPTable trabajos = createTable(new float[] {3.1f, 1.1f, 1.05f, 1.2f, 1.15f},
-        "Descripción", "Estado", "Precio", "Desc. unit.", "Subtotal");
-    int workRow = 0;
-    for (FichaTrabajoResponse trabajo : ficha.trabajos()) {
-      Color rowSurface = workRow++ % 2 == 0 ? WHITE : SURFACE;
-      String description = display(trabajo.descripcion());
-      if ("USD".equals(trabajo.monedaOrigen()) && trabajo.precioOrigen() != null) {
-        description += "\nOrigen: " + foreignCurrency(trabajo.precioOrigen()) + " · cotización "
-            + display(trabajo.referenciaCotizacion()) + " " + currency(trabajo.cotizacionUsd())
-            + (trabajo.fechaCotizacion() == null ? "" : " · " + quoteDate(trabajo.fechaCotizacion()));
-      }
-      addBodyCell(trabajos, description, rowSurface);
-      addBodyCell(trabajos, display(trabajo.estadoTrabajo()), rowSurface);
-      addBodyCell(trabajos, currency(trabajo.precioUnitario()), rowSurface);
-      addBodyCell(trabajos, unitDiscount(trabajo), rowSurface);
-      addBodyCell(trabajos, "Cancelado".equals(trabajo.estadoTrabajo()) ? "—" : currency(trabajo.subtotal()), rowSurface);
-      if (hasText(trabajo.observacionTrabajo())) {
-        addSpanCell(trabajos, "Observación: " + trabajo.observacionTrabajo().trim(), MUTED_FONT, 5);
-      }
-    }
-    document.add(trabajos);
+    boolean hayDolares = ficha.trabajos().stream().anyMatch(t -> isUsd(t) && !"Cancelado".equals(t.estadoTrabajo()));
+    List<FichaTrabajoResponse> enPesos = hayDolares ? ficha.trabajos().stream().filter(t -> !isUsd(t)).toList() : ficha.trabajos();
+    addSectionHeading(document, hayDolares ? "Trabajos y servicios en pesos" : "Trabajos y servicios");
+    addWorkTable(document, enPesos, false);
 
-    BigDecimal subtotalTrabajos = ficha.trabajos().stream()
-        .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
-        .map(FichaTrabajoResponse::subtotal)
-        .reduce(BigDecimal.ZERO, BigDecimal::add);
-    BigDecimal despuesDescuento = subtotalTrabajos.subtract(ficha.descuentoGlobal()).max(BigDecimal.ZERO);
-    BigDecimal iva = ficha.iva() ? ficha.total().subtract(despuesDescuento).max(BigDecimal.ZERO) : BigDecimal.ZERO;
-    PdfPTable workTotals = createTotalsTable();
-    addTotalRow(workTotals, "Subtotal trabajos (descuentos unitarios aplicados)", currency(subtotalTrabajos), false);
-    if (ficha.descuentoGlobal().signum() > 0) {
-      addTotalRow(workTotals, "Descuento global", "- " + currency(ficha.descuentoGlobal()), false);
+    BigDecimal subtotalTrabajos = subtotal(enPesos, false);
+    if (!hayDolares) {
+      BigDecimal despuesDescuento = subtotalTrabajos.subtract(ficha.descuentoGlobal()).max(BigDecimal.ZERO);
+      BigDecimal iva = ficha.iva() ? ficha.total().subtract(despuesDescuento).max(BigDecimal.ZERO) : BigDecimal.ZERO;
+      PdfPTable workTotals = createTotalsTable();
+      addTotalRow(workTotals, "Subtotal trabajos (descuentos unitarios aplicados)", currency(subtotalTrabajos), false);
+      if (ficha.descuentoGlobal().signum() > 0) {
+        addTotalRow(workTotals, "Descuento global", "- " + currency(ficha.descuentoGlobal()), false);
+      }
+      if (ficha.descuentoGlobal().signum() > 0 || ficha.iva()) {
+        addTotalRow(workTotals, "Base imponible trabajos", currency(despuesDescuento), false);
+      }
+      if (ficha.iva()) addTotalRow(workTotals, "IVA 21%", currency(iva), false);
+      addTotalRow(workTotals, "Total ficha", currency(ficha.total()), true);
+      document.add(workTotals);
+    } else {
+      addAccountTotals(document, ficha, subtotalTrabajos, false);
     }
-    if (ficha.descuentoGlobal().signum() > 0 || ficha.iva()) {
-      addTotalRow(workTotals, "Base imponible trabajos", currency(despuesDescuento), false);
-    }
-    if (ficha.iva()) addTotalRow(workTotals, "IVA 21%", currency(iva), false);
-    addTotalRow(workTotals, "Total ficha", currency(ficha.total()), true);
-    document.add(workTotals);
 
     addSectionHeading(document, "Pedidos de repuestos y accesorios vinculados");
     BigDecimal totalRepuestos = BigDecimal.ZERO;
@@ -159,20 +142,87 @@ final class FichaPdfRenderer {
     }
 
     PdfPTable finalTotal = createPairedTotalsTable();
-    String totalLabel = "TOTAL PRESUPUESTO";
     CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos);
     if (porMoneda != null) {
-      addPairedTotalRow(finalTotal, "Total en pesos", currency(porMoneda.pesos()),
-          "Total en dólares", foreignCurrency(porMoneda.dolares()));
-      totalLabel = "TOTAL CONVERTIDO A PESOS";
+      List<FichaTrabajoResponse> enDolares = ficha.trabajos().stream().filter(FichaPdfRenderer::isUsd).toList();
+      addSectionHeading(document, "Trabajos y servicios en dólares");
+      addWorkTable(document, enDolares, true);
+      addAccountTotals(document, ficha, subtotal(enDolares, true), true);
+      finalTotal = createTotalsTable();
+      addTotalRow(finalTotal, "Total en pesos", currency(porMoneda.pesos()), true);
+      addTotalRow(finalTotal, "Total en dólares", foreignCurrency(porMoneda.dolares()), true);
+    } else {
+      addPairedTotalRow(finalTotal, "Total repuestos vinculados", currency(totalRepuestos),
+          "TOTAL PRESUPUESTO", currency(ficha.total().add(totalRepuestos)));
     }
-    addPairedTotalRow(finalTotal, "Total repuestos vinculados", currency(totalRepuestos),
-        totalLabel, currency(ficha.total().add(totalRepuestos)));
     finalTotal.setSpacingBefore(8);
     document.add(finalTotal);
 
     document.close();
     return output.toByteArray();
+  }
+
+  private static boolean isUsd(FichaTrabajoResponse trabajo) {
+    return "USD".equals(trabajo.monedaOrigen());
+  }
+
+  /** Neto de un renglón en la moneda en la que se anotó. */
+  private static BigDecimal net(FichaTrabajoResponse trabajo, boolean usd) {
+    return usd ? orZero(trabajo.precioOrigen()).subtract(orZero(trabajo.descuentoOrigen())) : trabajo.subtotal();
+  }
+
+  private static BigDecimal subtotal(List<FichaTrabajoResponse> trabajos, boolean usd) {
+    return trabajos.stream()
+        .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
+        .map(trabajo -> net(trabajo, usd))
+        .reduce(BigDecimal.ZERO, BigDecimal::add);
+  }
+
+  private static void addWorkTable(Document document, List<FichaTrabajoResponse> lines, boolean usd) throws Exception {
+    if (lines.isEmpty()) {
+      document.add(new Paragraph("No hay trabajos en esta moneda.", MUTED_FONT));
+      return;
+    }
+    PdfPTable trabajos = createTable(new float[] {3.1f, 1.1f, 1.05f, 1.2f, 1.15f},
+        "Descripción", "Estado", "Precio", "Desc. unit.", "Subtotal");
+    int workRow = 0;
+    for (FichaTrabajoResponse trabajo : lines) {
+      Color rowSurface = workRow++ % 2 == 0 ? WHITE : SURFACE;
+      addBodyCell(trabajos, display(trabajo.descripcion()), rowSurface);
+      addBodyCell(trabajos, display(trabajo.estadoTrabajo()), rowSurface);
+      addBodyCell(trabajos, usd ? foreignCurrency(trabajo.precioOrigen()) : currency(trabajo.precioUnitario()), rowSurface);
+      addBodyCell(trabajos, unitDiscount(trabajo), rowSurface);
+      addBodyCell(trabajos, "Cancelado".equals(trabajo.estadoTrabajo()) ? "—"
+          : usd ? foreignCurrency(net(trabajo, true)) : currency(trabajo.subtotal()), rowSurface);
+      if (hasText(trabajo.observacionTrabajo())) {
+        addSpanCell(trabajos, "Observación: " + trabajo.observacionTrabajo().trim(), MUTED_FONT, 5);
+      }
+    }
+    document.add(trabajos);
+  }
+
+  /** Subtotal, descuento global proporcional e IVA de una de las dos monedas. */
+  private static void addAccountTotals(Document document, FichaResponse ficha, BigDecimal subtotal, boolean usd) throws Exception {
+    BigDecimal base = subtotal.multiply(discountRatio(ficha)).setScale(2, RoundingMode.HALF_UP);
+    BigDecimal iva = ficha.iva() ? base.multiply(new BigDecimal("0.21")).setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+    PdfPTable totals = createTotalsTable();
+    addTotalRow(totals, "Subtotal trabajos (descuentos unitarios aplicados)", usd ? foreignCurrency(subtotal) : currency(subtotal), false);
+    if (subtotal.compareTo(base) > 0) {
+      BigDecimal discount = subtotal.subtract(base);
+      addTotalRow(totals, "Descuento global", "- " + (usd ? foreignCurrency(discount) : currency(discount)), false);
+    }
+    if (ficha.iva()) addTotalRow(totals, "IVA 21%", usd ? foreignCurrency(iva) : currency(iva), false);
+    BigDecimal total = base.add(iva);
+    addTotalRow(totals, usd ? "Total trabajos en dólares" : "Total trabajos en pesos", usd ? foreignCurrency(total) : currency(total), true);
+    document.add(totals);
+  }
+
+  /** Parte del subtotal que queda después del descuento global (cargado en pesos). */
+  private static BigDecimal discountRatio(FichaResponse ficha) {
+    BigDecimal converted = subtotal(ficha.trabajos(), false);
+    return converted.signum() > 0
+        ? converted.subtract(orZero(ficha.descuentoGlobal())).max(BigDecimal.ZERO).divide(converted, MathContext.DECIMAL64)
+        : BigDecimal.ONE;
   }
 
   record CurrencyTotals(BigDecimal pesos, BigDecimal dolares) {}
@@ -190,19 +240,14 @@ final class FichaPdfRenderer {
 
     BigDecimal pesos = BigDecimal.ZERO;
     BigDecimal dolares = BigDecimal.ZERO;
-    BigDecimal subtotalConvertido = BigDecimal.ZERO;
     for (FichaTrabajoResponse trabajo : activos) {
-      subtotalConvertido = subtotalConvertido.add(trabajo.subtotal());
       if ("USD".equals(trabajo.monedaOrigen())) {
         dolares = dolares.add(orZero(trabajo.precioOrigen()).subtract(orZero(trabajo.descuentoOrigen())));
       } else {
         pesos = pesos.add(trabajo.subtotal());
       }
     }
-    BigDecimal proporcion = subtotalConvertido.signum() > 0
-        ? subtotalConvertido.subtract(orZero(ficha.descuentoGlobal())).max(BigDecimal.ZERO)
-            .divide(subtotalConvertido, MathContext.DECIMAL64)
-        : BigDecimal.ONE;
+    BigDecimal proporcion = discountRatio(ficha);
     BigDecimal factor = ficha.iva() ? proporcion.multiply(new BigDecimal("1.21")) : proporcion;
     return new CurrencyTotals(
         pesos.multiply(factor).add(totalRepuestos).setScale(2, RoundingMode.HALF_UP),

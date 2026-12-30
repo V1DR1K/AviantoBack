@@ -854,7 +854,10 @@ class OperationalIntegrityTest {
     assertTrue(content.contains("$ 108.900,00"));
     assertTrue(content.contains("Total en dólares"));
     assertTrue(content.contains("USD 108,90"));
-    assertTrue(content.contains("TOTAL CONVERTIDO A PESOS"));
+    assertFalse(content.contains("CONVERTIDO"));
+    assertFalse(content.contains("cotización"));
+    assertTrue(content.indexOf("Trabajos y servicios en pesos") < content.indexOf("Trabajos y servicios en dólares"));
+    assertTrue(content.contains("Total trabajos en dólares"));
   }
 
   @Test
