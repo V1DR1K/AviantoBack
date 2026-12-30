@@ -64,6 +64,12 @@ powercfg /change standby-timeout-ac 0
 **IP fija:** lo más seguro es reservarla en el router (suele llamarse "Reserva DHCP" o "Address reservation"): entrar a la dirección del Router, elegir la PC y asignarle siempre la misma IP. La MAC de la PC se ve con `Get-NetAdapter | Where-Object Status -eq Up | Select-Object Name, MacAddress`.
 
 ## 6. Comprobar
+**Orígenes permitidos (CORS):**
+```powershell
+Set-Location C:\Avianto; docker compose exec app printenv CORS_ALLOWED_ORIGINS
+```
+Lo esperado es `http://localhost:8080` (o lo que diga `AVIANTO_ALLOWED_ORIGINS` en el `.env`); anotarlo. La IP no hace falta agregarla: el `nginx.conf` de este paquete hace que entrar por IP cuente como el mismo sitio. La prueba que manda es la del celular (punto 2): si el login falla ahí y en la PC anda, sacar una foto del error y correr `.\diagnostico.ps1`.
+
 1. En la PC: `http://localhost:8080`, `Ctrl+F5`, ver que estén las fichas.
 2. En el celular (mismo WiFi, no el de invitados): `http://IP-DE-LA-PC:8080`, iniciar sesión, abrir una ficha, agregar un trabajo y cancelar sin guardar. Si hay una ficha con trabajos en dólares, abrirla, mirar los dos saldos y generar su PDF.
 3. **Reiniciar la PC**, iniciar sesión en Windows, esperar unos 3 minutos y volver a entrar desde el celular. Si falla, correr `.\diagnostico.ps1` y guardar el resultado.
