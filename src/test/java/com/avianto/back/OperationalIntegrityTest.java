@@ -602,6 +602,35 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void paymentIdempotencyRejectsTheSameKeyWithAnotherCurrency() {
+    Ficha ficha = fichaParaPago("500.00");
+    Pago existing = new Pago(); existing.id = UUID.randomUUID(); existing.ficha = ficha; existing.monto = new BigDecimal("200.00"); existing.fecha = LocalDate.now();
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    when(db.one(contains("idempotencyKey"), eq(Pago.class), anyMap())).thenReturn(existing);
+
+    assertThrows(BusinessException.class, () -> api.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("200.00"), existing.fecha, null, "payment-1", "USD")));
+    verify(db, never()).persist(isA(Pago.class));
+  }
+
+  @Test
+  void elDescuentoGlobalYElIvaSeRepartenEntreLasDosCuentas() throws Exception {
+    Ficha ficha = new Ficha();
+    FichaTrabajo pesos = new FichaTrabajo(); pesos.subtotal = new BigDecimal("25000.00");
+    FichaTrabajo dolares = new FichaTrabajo(); dolares.monedaOrigen = "USD"; dolares.precioOrigen = new BigDecimal("100.00"); dolares.descuentoOrigen = BigDecimal.ZERO; dolares.subtotal = new BigDecimal("100000.00");
+    ficha.trabajos.add(pesos);
+    ficha.trabajos.add(dolares);
+    ficha.descuentoGlobal = new BigDecimal("10000.00");
+    ficha.iva = true;
+    var recalc = ApiService.class.getDeclaredMethod("recalc", Ficha.class);
+    recalc.setAccessible(true);
+
+    recalc.invoke(api, ficha);
+
+    assertEquals(new BigDecimal("27830.00"), ficha.total);
+    assertEquals(new BigDecimal("111.32"), ficha.totalUsd);
+  }
+
+  @Test
   void paymentIdempotencyRejectsReuseAcrossDocuments() {
     Pago existing = new Pago(); existing.id = UUID.randomUUID(); existing.ficha = fichaParaPago("500.00");
     when(db.getForUpdate(eq(RepuestoPedido.class), any(UUID.class))).thenReturn(repuestoParaPago("500.00"));
@@ -834,7 +863,8 @@ class OperationalIntegrityTest {
     var recalc = ApiService.class.getDeclaredMethod("recalc", Ficha.class);
     recalc.setAccessible(true);
     recalc.invoke(api, ficha);
-    assertTrue(ficha.total.add(ficha.totalUsd).signum() > 0);
+    assertEquals(new BigDecimal("0.36"), ficha.total);
+    assertEquals(new BigDecimal("85.51"), ficha.totalUsd);
     ficha.cobroEnPesos = true;
     recalc.invoke(api, ficha);
     assertEquals(new BigDecimal("115433.77"), ficha.total);
@@ -878,9 +908,9 @@ class OperationalIntegrityTest {
 
     com.lowagie.text.pdf.PdfReader pdf = new com.lowagie.text.pdf.PdfReader(response.getBody());
     String content = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf).getTextFromPage(1);
-    assertTrue(content.contains("Total en pesos"));
+    assertTrue(content.contains("Total a pagar en pesos"));
     assertTrue(content.contains("$ 108.900,00"));
-    assertTrue(content.contains("Total en dólares"));
+    assertTrue(content.contains("Total a pagar en dólares (aparte)"));
     assertTrue(content.contains("USD 108,90"));
     assertFalse(content.contains("CONVERTIDO"));
     assertFalse(content.contains("cotización"));
