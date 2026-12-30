@@ -629,7 +629,7 @@ PropietarioMoto o = propietarioActual(m.id);
     Map<String,Object> ps = p();
     boolean onlyDeleted = estado != null && "Eliminadas".equalsIgnoreCase(estado.trim());
     String w = " where 1=1" + active(deleted || onlyDeleted);
-    if (q != null && !q.isBlank()) { w += " and (" + SearchNormalizer.jpql("e.numero") + " like :q or " + SearchNormalizer.jpql("e.cliente.nombre") + " like :q)"; ps.put("q", SearchNormalizer.likePattern(q)); }
+    if (q != null && !q.isBlank()) { w += " and (" + SearchNormalizer.jpql("e.numero") + " like :q or " + SearchNormalizer.jpql("e.cliente.nombre") + " like :q or " + SearchNormalizer.jpql("e.motovehiculo.patente") + " like :q)"; ps.put("q", SearchNormalizer.likePattern(q)); }
     if (clienteId != null) { w += " and e.cliente.id=:c"; ps.put("c", clienteId); }
     if (motoId != null) { w += " and e.motovehiculo.id=:m"; ps.put("m", motoId); }
     if (patente != null && !patente.isBlank()) { w += " and " + SearchNormalizer.jpql("e.motovehiculo.patente") + " like :pat"; ps.put("pat", SearchNormalizer.likePattern(patente)); }
