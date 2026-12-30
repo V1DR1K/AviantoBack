@@ -307,6 +307,16 @@ class OperationalIntegrityTest {
     assertEquals(LocalDate.of(2026, 9, 30), api.nextServices().get(0).proximaFecha());
   }
 
+  @Test
+  void nextServiceIsDueFromTheSameDay() {
+    UUID motoId = UUID.randomUUID();
+    Motovehiculo moto = moto(motoId);
+    moto.proximoServiceFecha = LocalDate.now(java.time.ZoneId.of("America/Argentina/Buenos_Aires"));
+    when(db.all(contains("Motovehiculo"), eq(Motovehiculo.class), anyMap())).thenReturn(List.of(moto));
+
+    assertEquals(true, api.nextServices().get(0).atrasadoFecha());
+  }
+
   private static Rol rolDeSistema(String codigo) {
     Rol rol = new Rol();
     rol.id = UUID.randomUUID(); rol.codigo = codigo; rol.nombre = codigo; rol.sistema = true;
