@@ -317,6 +317,27 @@ class OperationalIntegrityTest {
     assertEquals(true, api.nextServices().get(0).atrasadoFecha());
   }
 
+  @Test
+  void pedidoConDolaresSeCobraEnDosCuentasSinConvertir() {
+    RepuestoPedido pedido = repuestoParaPago("500.00");
+    RepuestoPedidoItem pesos = new RepuestoPedidoItem(); pesos.id = UUID.randomUUID(); pesos.pedido = pedido; pesos.tipo = RepuestoCategoria.REPUESTO; pesos.subtotal = new BigDecimal("400.00"); pesos.subtotalVenta = new BigDecimal("500.00");
+    RepuestoPedidoItem dolares = new RepuestoPedidoItem(); dolares.id = UUID.randomUUID(); dolares.pedido = pedido; dolares.tipo = RepuestoCategoria.REPUESTO; dolares.moneda = "USD"; dolares.subtotal = new BigDecimal("10.00"); dolares.subtotalVenta = new BigDecimal("12.00");
+    pedido.items.add(pesos); pedido.items.add(dolares); pedido.totalUsd = new BigDecimal("12.00");
+    when(db.getForUpdate(RepuestoPedido.class, pedido.id)).thenReturn(pedido);
+    when(db.get(RepuestoPedido.class, pedido.id)).thenReturn(pedido);
+
+    api.registrarRepuestoPago(pedido.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("500.00"), null, null));
+    assertEquals(PagoState.PARCIAL, pedido.estadoPago);
+    assertThrows(BusinessException.class, () -> api.registrarRepuestoPago(pedido.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("12.01"), null, null, "usd-de-mas", "USD")));
+    api.registrarRepuestoPago(pedido.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("12.00"), null, null, "usd-1", "USD"));
+
+    ApiDtos.RepuestoResponse response = api.repuesto(pedido.id);
+    assertEquals(PagoState.PAGADO, pedido.estadoPago);
+    assertEquals(new BigDecimal("400.00"), response.totalCosto());
+    assertEquals(new BigDecimal("10.00"), response.totalCostoUsd());
+    assertEquals(new BigDecimal("0.00"), response.saldoPendienteUsd());
+  }
+
   private static Rol rolDeSistema(String codigo) {
     Rol rol = new Rol();
     rol.id = UUID.randomUUID(); rol.codigo = codigo; rol.nombre = codigo; rol.sistema = true;

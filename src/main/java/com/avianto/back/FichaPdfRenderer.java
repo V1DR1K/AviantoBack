@@ -110,6 +110,7 @@ final class FichaPdfRenderer {
 
     addSectionHeading(document, "Pedidos de repuestos y accesorios vinculados");
     BigDecimal totalRepuestos = BigDecimal.ZERO;
+    BigDecimal totalRepuestosUsd = BigDecimal.ZERO;
     if (repuestos.isEmpty()) {
       document.add(new Paragraph("No hay pedidos vinculados a esta ficha.", MUTED_FONT));
     }
@@ -135,23 +136,28 @@ final class FichaPdfRenderer {
         addBodyCell(items, item.tipo().label(), rowSurface);
         addBodyCell(items, quantity(item.cantidad()), rowSurface);
         addBodyCell(items, display(item.estado()), rowSurface);
-        addBodyCell(items, currency(item.precioVenta()), rowSurface);
-        addBodyCell(items, currency(item.subtotalVenta()), rowSurface);
+        boolean usd = "USD".equals(item.moneda());
+        addBodyCell(items, usd ? foreignCurrency(item.precioVenta()) : currency(item.precioVenta()), rowSurface);
+        addBodyCell(items, usd ? foreignCurrency(item.subtotalVenta()) : currency(item.subtotalVenta()), rowSurface);
         if (hasText(item.observaciones())) {
           addSpanCell(items, "Observación: " + item.observaciones().trim(), MUTED_FONT, 6);
         }
       }
       document.add(items);
-      if (!"Cancelado".equals(pedido.estado())) totalRepuestos = totalRepuestos.add(pedido.totalVenta());
+      if (!"Cancelado".equals(pedido.estado())) {
+        totalRepuestos = totalRepuestos.add(pedido.totalVenta());
+        totalRepuestosUsd = totalRepuestosUsd.add(orZero(pedido.totalVentaUsd()));
+      }
     }
 
     PdfPTable finalTotal = createPairedTotalsTable();
-    CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos);
+    CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos, totalRepuestosUsd);
     if (porMoneda != null) {
       finalTotal = createTotalsTable();
       if (ficha.cobroEnPesos()) {
         // Ficha anterior a los dos saldos: el importe que se cobra es uno solo, en pesos.
         addTotalRow(finalTotal, "Total a pagar en pesos (incluye los trabajos en dólares)", currency(ficha.total().add(totalRepuestos)), true);
+        if (totalRepuestosUsd.signum() > 0) addTotalRow(finalTotal, "Repuestos en dólares (aparte)", foreignCurrency(totalRepuestosUsd), true);
       } else {
         addTotalRow(finalTotal, "Total a pagar en pesos", currency(porMoneda.pesos()), true);
         addTotalRow(finalTotal, "Total a pagar en dólares (aparte)", foreignCurrency(porMoneda.dolares()), true);
@@ -238,15 +244,15 @@ final class FichaPdfRenderer {
   /**
    * Totales según la moneda en la que se anotó cada trabajo; null si no hay trabajos activos en
    * dólares. El descuento global (en pesos) se reparte en proporción y el IVA se aplica a cada
-   * moneda; los repuestos se anotan en pesos.
+   * moneda; cada repuesto suma en la moneda en la que se anotó.
    */
-  static CurrencyTotals currencyTotals(FichaResponse ficha, BigDecimal totalRepuestos) {
+  static CurrencyTotals currencyTotals(FichaResponse ficha, BigDecimal totalRepuestos, BigDecimal totalRepuestosUsd) {
     List<FichaTrabajoResponse> activos = ficha.trabajos().stream()
         .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
         .toList();
-    if (activos.stream().noneMatch(trabajo -> "USD".equals(trabajo.monedaOrigen()))) return null;
+    if (totalRepuestosUsd.signum() == 0 && activos.stream().noneMatch(trabajo -> "USD".equals(trabajo.monedaOrigen()))) return null;
     if (!ficha.cobroEnPesos()) return new CurrencyTotals(
-        ficha.total().add(totalRepuestos).setScale(2, RoundingMode.HALF_UP), ficha.totalUsd().setScale(2, RoundingMode.HALF_UP));
+        ficha.total().add(totalRepuestos).setScale(2, RoundingMode.HALF_UP), orZero(ficha.totalUsd()).add(totalRepuestosUsd).setScale(2, RoundingMode.HALF_UP));
 
     BigDecimal pesos = BigDecimal.ZERO;
     BigDecimal dolares = BigDecimal.ZERO;
@@ -261,7 +267,7 @@ final class FichaPdfRenderer {
     BigDecimal factor = ficha.iva() ? proporcion.multiply(new BigDecimal("1.21")) : proporcion;
     return new CurrencyTotals(
         pesos.multiply(factor).add(totalRepuestos).setScale(2, RoundingMode.HALF_UP),
-        dolares.multiply(factor).setScale(2, RoundingMode.HALF_UP));
+        dolares.multiply(factor).add(totalRepuestosUsd).setScale(2, RoundingMode.HALF_UP));
   }
 
   private static BigDecimal orZero(BigDecimal amount) {
