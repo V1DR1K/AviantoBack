@@ -970,6 +970,22 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void catalogPriceChangeKeepsTheDiscountAmountAndAdjustsItsPercentage() {
+    UUID id = UUID.randomUUID();
+    TrabajoCatalogo catalogo = new TrabajoCatalogo(); catalogo.id = id; catalogo.descripcion = "Aceite"; catalogo.precioBase = new BigDecimal("1000.00"); catalogo.activo = true;
+    Ficha ficha = new Ficha(); ficha.id = UUID.randomUUID(); ficha.numero = "F-1"; ficha.estado = FichaState.PENDIENTE; ficha.descuentoGlobal = BigDecimal.ZERO;
+    FichaTrabajo trabajo = new FichaTrabajo(); trabajo.descripcion = "Aceite"; trabajo.precioAplicado = new BigDecimal("1000.00"); trabajo.descuento = new BigDecimal("100.00"); trabajo.descuentoPorcentaje = new BigDecimal("10.00"); trabajo.subtotal = new BigDecimal("900.00"); ficha.trabajos.add(trabajo);
+    when(db.getForUpdate(TrabajoCatalogo.class, id)).thenReturn(catalogo);
+    when(db.all(contains("from Ficha f"), eq(Ficha.class), anyMap())).thenReturn(List.of(ficha));
+
+    api.updateTrabajoCatalogo(id, new ApiDtos.TrabajoCatalogoRequest("Aceite", new BigDecimal("2000.00"), true, ApiDtos.TrabajoFichaAlcance.FICHAS_VIGENTES));
+
+    assertEquals(new BigDecimal("100.00"), trabajo.descuento);
+    assertEquals(new BigDecimal("5.00"), trabajo.descuentoPorcentaje);
+    assertEquals(new BigDecimal("1900.00"), trabajo.subtotal);
+  }
+
+  @Test
   void fichaPdfIncludesTheLinkedRepuestoSummary() throws Exception {
     UUID fichaId = UUID.randomUUID();
     Motovehiculo moto = moto(UUID.randomUUID()); moto.patente = "AA123AA"; moto.modelo = "Wave";
