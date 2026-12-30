@@ -618,7 +618,7 @@ PropietarioMoto o = propietarioActual(m.id);
       // La fecha cargada a mano tiene prioridad sobre la calculada desde el último service.
       LocalDate proxFecha = m.proximoServiceFecha != null ? m.proximoServiceFecha : m.fechaUltimoService == null ? null : m.fechaUltimoService.plusMonths(perM);
       Long diasFaltan = proxFecha == null ? null : ChronoUnit.DAYS.between(h, proxFecha);
-      boolean atrasadoFecha = proxFecha != null && proxFecha.isBefore(h);
+      boolean atrasadoFecha = proxFecha != null && !proxFecha.isAfter(h); // el mismo día ya toca avisar
       boolean sinRef = m.kmUltimoService == null && m.fechaUltimoService == null && m.proximoServiceFecha == null;
       return new NextServiceResponse(m.id, m.patente, o == null ? null : o.cliente.nombre, m.marca.nombre + " " + m.modelo, m.kilometraje, m.kmUltimoService, m.fechaUltimoService, m.kmServicePeriodo, m.mesesServicePeriodo, proxKm, kmFaltan, proxFecha, diasFaltan, atrasadoKm, atrasadoFecha, sinRef);
     }).toList();
