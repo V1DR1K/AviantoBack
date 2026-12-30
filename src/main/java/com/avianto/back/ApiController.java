@@ -224,6 +224,7 @@ public class ApiController {
         new Col("Estado","text",o->str(((FichaResponse)o).estado())),
         new Col("Pago","text",o->str(((FichaResponse)o).estadoPago())),
         new Col("Total","number",o->((FichaResponse)o).total().toPlainString()),
+        new Col("Total US$","number",o->((FichaResponse)o).totalUsd().toPlainString()),
         new Col("Trabajos","text",o->fichaTrabajos(((FichaResponse)o).trabajos())));
       default -> cols=List.of(
         new Col("Número","text",o->str(((RepuestoResponse)o).numero())),
@@ -246,12 +247,13 @@ public class ApiController {
       var sheet=wb.createSheet(name);
       var header=sheet.createRow(0);
       for(int c=0;c<cols.size();c++)header.createCell(c).setCellValue(cols.get(c).header());
+      var multiline=wb.createCellStyle(); multiline.setWrapText(true);
       for(int r=0;r<rows.size();r++){
         var row=sheet.createRow(r+1);
         for(int c=0;c<cols.size();c++){
           String v=cols.get(c).value().apply(rows.get(r));
           if("number".equals(cols.get(c).kind())){try{row.createCell(c).setCellValue(Double.parseDouble(v.replace(',','.')));}catch(Exception e){row.createCell(c).setCellValue(v);}}
-          else row.createCell(c).setCellValue(v);
+          else{var cell=row.createCell(c);cell.setCellValue(v);if(v.indexOf('\n')>=0)cell.setCellStyle(multiline);}
         }
       }
       for(int c=0;c<cols.size();c++)sheet.autoSizeColumn(c);
