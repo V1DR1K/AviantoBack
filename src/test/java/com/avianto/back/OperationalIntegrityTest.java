@@ -126,6 +126,65 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void eliminarFichaSinConservarPagosLosQuitaYAlRecuperarVuelven() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.estado = FichaState.ENTREGADA;
+    Pago activo = pagoDePrueba("40.00");
+    Pago anuladoAntes = pagoDePrueba("10.00");
+    anuladoAntes.anuladoAt = java.time.Instant.EPOCH;
+    ficha.pagos.add(activo);
+    ficha.pagos.add(anuladoAntes);
+    RepuestoPedido pedido = new RepuestoPedido();
+    pedido.id = UUID.randomUUID();
+    pedido.total = new BigDecimal("30.00");
+    Pago pagoPedido = pagoDePrueba("30.00");
+    pedido.pagos.add(pagoPedido);
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    when(db.getForUpdate(Motovehiculo.class, ficha.motovehiculo.id)).thenReturn(ficha.motovehiculo);
+    when(db.all(anyString(), eq(RepuestoPedido.class), anyMap())).thenReturn(List.of(pedido));
+    ApiService servicio = spy(api);
+    AppUser admin = new AppUser();
+    admin.rol = rolDeSistema(Permisos.CODIGO_ADMINISTRACION);
+    doReturn(admin).when(servicio).actor();
+
+    servicio.deleteFicha(ficha.id, false);
+    assertEquals(ficha.deletedAt, activo.anuladoAt);
+    assertEquals(ficha.deletedAt, pagoPedido.anuladoAt);
+    assertEquals(ficha.deletedAt, pedido.deletedAt);
+    assertEquals(PagoState.NO_PAGADO, ficha.estadoPago);
+
+    servicio.restoreFicha(ficha.id);
+    assertNull(activo.anuladoAt);
+    assertNull(pagoPedido.anuladoAt);
+    assertNull(pedido.deletedAt);
+    assertEquals(java.time.Instant.EPOCH, anuladoAntes.anuladoAt);
+    assertEquals(PagoState.PARCIAL, ficha.estadoPago);
+  }
+
+  @Test
+  void eliminarFichaConservandoPagosNoLosToca() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.estado = FichaState.ENTREGADA;
+    ficha.fechaCierre = java.time.Instant.now().plusSeconds(60);
+    Pago activo = pagoDePrueba("40.00");
+    ficha.pagos.add(activo);
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+
+    api.deleteFicha(ficha.id);
+
+    assertNotNull(ficha.deletedAt);
+    assertNull(activo.anuladoAt);
+    verify(db, never()).all(anyString(), eq(RepuestoPedido.class), anyMap());
+  }
+
+  private Pago pagoDePrueba(String monto) {
+    Pago pago = new Pago();
+    pago.id = UUID.randomUUID();
+    pago.monto = new BigDecimal(monto);
+    return pago;
+  }
+
+  @Test
   void eliminarFichaAbiertaLiberaLaMotoYPermiteRecuperarla() {
     Ficha ficha = fichaParaPago("100.00");
     ficha.estado = FichaState.PENDIENTE;

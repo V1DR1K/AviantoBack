@@ -657,13 +657,45 @@ PropietarioMoto o = propietarioActual(m.id);
     return ficha(e);
   }
   public FichaResponse updateFicha(UUID id, FichaRequest r) { Ficha e = db.getForUpdate(Ficha.class, id); assertEditable(e); if (r.revision() != null && !r.revision().equals(revisionContenido(e))) throw new BusinessException(409, "Otra persona cambió esta ficha mientras la editabas", "FICHA_MODIFICADA"); if (!e.cliente.id.equals(r.clienteId()) || !e.motovehiculo.id.equals(r.motoId())) throw new BusinessException(409, "El cliente y la moto de una ficha existente no pueden cambiarse"); copy(r, e); requireAtLeastOneTrabajo(e); recalcFichaPayment(e); if (e.estado != FichaState.ENTREGADA) { requireTallerIngresada(e.motovehiculo); assertNoOpenFicha(e.motovehiculo.id, e.id); } if (e.estado == FichaState.PENDIENTE) e.motovehiculo.estadoOperativo = MotoState.PENDIENTE; audit("Fichas", "EDITAR", e.numero); return ficha(e); }
-  public void deleteFicha(UUID id) {
+  public void deleteFicha(UUID id) { deleteFicha(id, true); }
+  public void deleteFicha(UUID id, boolean conservarPagos) {
     Ficha e = db.getForUpdate(Ficha.class, id);
     if (e.deletedAt != null) throw new BusinessException(409, "La ficha ya está eliminada");
     assertWithinEditWindow(e);
     if (fichaOperativaEnTaller(e.estado)) liberarDelTaller(e.motovehiculo);
     deleted(e);
-    audit("Fichas", "ELIMINAR", e.numero);
+    // Con precisión de microsegundos (la de la base): esta marca identifica lo que se dio de baja junto con la ficha.
+    e.deletedAt = e.deletedAt.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    if (!conservarPagos) eliminarCobros(e);
+    audit("Fichas", conservarPagos ? "ELIMINAR" : "ELIMINAR CON PAGOS", e.numero);
+  }
+  private void eliminarCobros(Ficha e) {
+    anularPagosConLaFicha(e.pagos, e.deletedAt);
+    recalcFichaPayment(e);
+    for (RepuestoPedido p : db.all("select e from RepuestoPedido e where e.ficha.id=:ficha and e.deletedAt is null", RepuestoPedido.class, Map.of("ficha", e.id))) {
+      anularPagosConLaFicha(p.pagos, e.deletedAt);
+      recalcRepuestoPayment(p);
+      deleted(p);
+      p.deletedAt = e.deletedAt;
+      audit("REPUESTOS", "ELIMINAR", p.numero);
+    }
+  }
+  private void anularPagosConLaFicha(List<Pago> pagos, Instant marca) {
+    for (Pago pago : pagos) if (pago.anuladoAt == null) { pago.anuladoAt = marca; pago.anuladoPor = actor(); }
+  }
+  private void recuperarCobros(Ficha e, Instant marca) {
+    reactivarPagos(e.pagos, marca);
+    recalcFichaPayment(e);
+    for (RepuestoPedido p : db.all("select e from RepuestoPedido e where e.ficha.id=:ficha and e.deletedAt=:marca", RepuestoPedido.class, Map.of("ficha", e.id, "marca", marca))) {
+      p.deletedAt = null;
+      p.deletedBy = null;
+      reactivarPagos(p.pagos, marca);
+      recalcRepuestoPayment(p);
+      audit("REPUESTOS", "RESTAURAR", p.numero);
+    }
+  }
+  private void reactivarPagos(List<Pago> pagos, Instant marca) {
+    for (Pago pago : pagos) if (marca.equals(pago.anuladoAt)) { pago.anuladoAt = null; pago.anuladoPor = null; }
   }
   public void restoreFicha(UUID id) {
     Ficha e = db.getForUpdate(Ficha.class, id);
@@ -678,8 +710,10 @@ PropietarioMoto o = propietarioActual(m.id);
         throw new BusinessException(409, "No puede recuperarse la ficha porque la moto ya cambió de circuito o estado");
       }
     }
+    Instant marca = e.deletedAt;
     e.deletedAt = null;
     e.deletedBy = null;
+    recuperarCobros(e, marca);
     if (reabreTaller) {
       assertNoOpenFicha(moto.id, e.id);
       moto.seccion = MotoSection.TALLER;
