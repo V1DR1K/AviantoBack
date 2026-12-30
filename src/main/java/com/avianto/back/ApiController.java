@@ -246,12 +246,13 @@ public class ApiController {
       var sheet=wb.createSheet(name);
       var header=sheet.createRow(0);
       for(int c=0;c<cols.size();c++)header.createCell(c).setCellValue(cols.get(c).header());
+      var multiline=wb.createCellStyle(); multiline.setWrapText(true);
       for(int r=0;r<rows.size();r++){
         var row=sheet.createRow(r+1);
         for(int c=0;c<cols.size();c++){
           String v=cols.get(c).value().apply(rows.get(r));
           if("number".equals(cols.get(c).kind())){try{row.createCell(c).setCellValue(Double.parseDouble(v.replace(',','.')));}catch(Exception e){row.createCell(c).setCellValue(v);}}
-          else row.createCell(c).setCellValue(v);
+          else{var cell=row.createCell(c);cell.setCellValue(v);if(v.indexOf('\n')>=0)cell.setCellStyle(multiline);}
         }
       }
       for(int c=0;c<cols.size();c++)sheet.autoSizeColumn(c);
