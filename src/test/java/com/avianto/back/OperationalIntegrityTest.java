@@ -917,7 +917,10 @@ class OperationalIntegrityTest {
     ResponseEntity<byte[]> response = new ApiController(api, mock(AuthService.class), new LoginThrottle()).pdf(fichaId);
 
     com.lowagie.text.pdf.PdfReader pdf = new com.lowagie.text.pdf.PdfReader(response.getBody());
-    String content = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf).getTextFromPage(1);
+    var extractor = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf);
+    StringBuilder paginas = new StringBuilder();
+    for (int i = 1; i <= pdf.getNumberOfPages(); i++) paginas.append(extractor.getTextFromPage(i)).append('\n');
+    String content = paginas.toString();
     assertTrue(content.contains("Total a pagar en pesos"));
     assertTrue(content.contains("$ 108.900,00"));
     assertTrue(content.contains("Total a pagar en dólares (aparte)"));
@@ -946,7 +949,10 @@ class OperationalIntegrityTest {
     assertTrue(response.getBody() != null && response.getBody().length > 100);
     assertEquals("%PDF", new String(response.getBody(), 0, 4, java.nio.charset.StandardCharsets.ISO_8859_1));
     com.lowagie.text.pdf.PdfReader pdf = new com.lowagie.text.pdf.PdfReader(response.getBody());
-    String content = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf).getTextFromPage(1);
+    var extractor = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf);
+    StringBuilder paginas = new StringBuilder();
+    for (int i = 1; i <= pdf.getNumberOfPages(); i++) paginas.append(extractor.getTextFromPage(i)).append('\n');
+    String content = paginas.toString();
     assertTrue(content.contains("R-1"));
     assertTrue(content.contains("Filtro"));
     assertTrue(content.contains("Subtotal trabajos"));
