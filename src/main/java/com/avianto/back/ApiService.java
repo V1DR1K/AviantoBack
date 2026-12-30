@@ -758,13 +758,15 @@ PropietarioMoto o = propietarioActual(m.id);
     if (e.estado == FichaState.CANCELADA) throw new BusinessException(409, "No puede registrarse un pago en una ficha cancelada");
     Pago previous = idempotentPayment(r, e.id, null);
     if (previous != null) return pago(previous);
-    Pago pago = nuevoPago(r, e.total, montoCobrado(e.pagos)); pago.ficha = e; e.pagos.add(pago); db.persist(pago); recalcFichaPayment(e);
-    audit("Fichas", "PAGO", "Pago", pago.id, null, pago.monto.toPlainString(), r.idempotencyKey(), e.numero + " " + pago.monto.toPlainString()); return pago(pago);
+    String moneda = monedaPago(r);
+    if ("USD".equals(moneda) && e.cobroEnPesos) throw new BusinessException(422, "Esta ficha se cobra en pesos: ya tenía pagos en pesos antes de separar los saldos");
+    Pago pago = nuevoPago(r, "USD".equals(moneda) ? e.totalUsd : e.total, montoCobrado(e.pagos, moneda)); pago.ficha = e; e.pagos.add(pago); db.persist(pago); recalcFichaPayment(e);
+    audit("Fichas", "PAGO", "Pago", pago.id, null, importeAuditado(pago), r.idempotencyKey(), e.numero + " " + importeAuditado(pago)); return pago(pago);
   }
   public PagoResponse anularFichaPago(UUID id, UUID pagoId) {
     Ficha e = db.getForUpdate(Ficha.class, id); Pago pago = pagoDe(e.pagos, pagoId);
     assertNotDeleted(e);
-    anularPago(pago); recalcFichaPayment(e); audit("Fichas", "ANULAR PAGO", "Pago", pago.id, "activo", "anulado", null, e.numero + " " + pago.monto.toPlainString()); return pago(pago);
+    anularPago(pago); recalcFichaPayment(e); audit("Fichas", "ANULAR PAGO", "Pago", pago.id, "activo", "anulado", null, e.numero + " " + importeAuditado(pago)); return pago(pago);
   }
   private void assertEditable(Ficha e) { assertNotDeleted(e); if (e.estado != FichaState.ENTREGADA) assertNotFinalized(e); assertWithinEditWindow(e); }
   private void assertNotDeleted(Ficha e) { if (e.deletedAt != null) throw new BusinessException(409, "La ficha está eliminada; recuperala para modificarla"); }
@@ -894,9 +896,26 @@ PropietarioMoto o = propietarioActual(m.id);
   private static boolean sameMoney(BigDecimal left, BigDecimal right) { return left != null && right != null && left.compareTo(right) == 0; }
   private void recalc(Ficha e) {
     BigDecimal sum = e.trabajos.stream().filter(x -> x.estadoTrabajo != TrabajoState.CANCELADO).map(x -> x.subtotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+    BigDecimal convertido = sum;
     sum = sum.subtract(e.descuentoGlobal);
     if (sum.signum() < 0) throw new BusinessException(400, "Descuento global inválido");
-    e.total = money(e.iva ? sum.multiply(new BigDecimal("1.21")) : sum);
+    List<FichaTrabajo> activos = e.trabajos.stream().filter(x -> x.estadoTrabajo != TrabajoState.CANCELADO).toList();
+    if (e.cobroEnPesos || activos.stream().noneMatch(x -> "USD".equals(x.monedaOrigen))) {
+      e.total = money(e.iva ? sum.multiply(new BigDecimal("1.21")) : sum);
+      e.totalUsd = money(BigDecimal.ZERO);
+      return;
+    }
+    // Dos cuentas: lo anotado en pesos y lo anotado en dólares. El descuento global se reparte en proporción.
+    BigDecimal factor = convertido.signum() > 0 ? sum.divide(convertido, java.math.MathContext.DECIMAL64) : BigDecimal.ONE;
+    if (e.iva) factor = factor.multiply(new BigDecimal("1.21"));
+    BigDecimal pesos = BigDecimal.ZERO;
+    BigDecimal dolares = BigDecimal.ZERO;
+    for (FichaTrabajo x : activos) {
+      if ("USD".equals(x.monedaOrigen)) dolares = dolares.add(x.precioOrigen.subtract(x.descuentoOrigen == null ? BigDecimal.ZERO : x.descuentoOrigen));
+      else pesos = pesos.add(x.subtotal);
+    }
+    e.total = money(pesos.multiply(factor));
+    e.totalUsd = money(dolares.multiply(factor));
   }
   private void assertCurrentOwner(Cliente c, Motovehiculo m) {
     PropietarioMoto owner = propietarioActual(m.id);
@@ -919,7 +938,8 @@ PropietarioMoto o = propietarioActual(m.id);
     List<FichaTrabajoResponse> lines = e.trabajos.stream().filter(t -> t.estadoTrabajo != TrabajoState.CANCELADO).map(t -> new FichaTrabajoResponse(t.id, t.descripcion, t.precioAplicado, t.descuento, t.subtotal, t.estadoTrabajo.label(), t.observacionTrabajo, t.completadoAt, t.completadoPor, t.monedaOrigen, t.precioOrigen, t.descuentoOrigen, t.cotizacionUsd, t.referenciaCotizacion, t.fechaCotizacion, t.descuentoPorcentaje)).toList();
     List<PhotoResponse> fotos = e.fotos.stream().map(f -> photo(e.id, f)).toList();
     BigDecimal cobrado = montoCobrado(e.pagos);
-    return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos, e.deletedAt != null, revisionContenido(e));
+    return new FichaResponse(e.id, e.numero, e.cliente.id, e.motovehiculo.id, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.motovehiculo.patente, e.vencimiento, e.fechaIngreso, e.fechaEntregaEstimada, e.fechaEntregaReal, e.kilometrajeIngreso, e.observaciones, e.descuentoGlobal, e.iva, e.estado.label(), e.estadoPago.label(), e.total, cobrado, saldo(e.total, cobrado), e.createdAt, e.fechaCierre, lines, fotos, e.deletedAt != null, revisionContenido(e),
+        money(e.totalUsd), montoCobrado(e.pagos, "USD"), saldo(e.totalUsd, montoCobrado(e.pagos, "USD")), e.cobroEnPesos);
   }
   // Huella de lo que se edita en el formulario. Si cambió desde que se abrió la ficha, guardar pisaría el trabajo de otra persona.
   // No incluye estado, pagos ni fotos: el formulario no los sobrescribe.
@@ -997,23 +1017,36 @@ PropietarioMoto o = propietarioActual(m.id);
   }
 
   private void recalcFichaPayment(Ficha ficha) {
-    ficha.estadoPago = estadoPago(ficha.total, montoCobrado(ficha.pagos));
+    BigDecimal pesos = montoCobrado(ficha.pagos, "ARS");
+    BigDecimal dolares = montoCobrado(ficha.pagos, "USD");
+    if (pesos.compareTo(ficha.total) > 0) throw new BusinessException(409, "El total en pesos no puede ser menor que lo cobrado en pesos");
+    if (dolares.compareTo(ficha.totalUsd) > 0) throw new BusinessException(409, "El total en dólares no puede ser menor que lo cobrado en dólares");
+    ficha.estadoPago = pesos.signum() == 0 && dolares.signum() == 0 ? PagoState.NO_PAGADO
+        : pesos.compareTo(ficha.total) == 0 && dolares.compareTo(ficha.totalUsd) == 0 ? PagoState.PAGADO : PagoState.PARCIAL;
   }
 
-  private BigDecimal montoCobrado(List<Pago> pagos) { return money(pagos.stream().filter(pago -> pago.anuladoAt == null).map(pago -> pago.monto).reduce(BigDecimal.ZERO, BigDecimal::add)); }
+  private BigDecimal montoCobrado(List<Pago> pagos) { return montoCobrado(pagos, "ARS"); }
+  private BigDecimal montoCobrado(List<Pago> pagos, String moneda) { return money(pagos.stream().filter(pago -> pago.anuladoAt == null && moneda.equals(pago.moneda)).map(pago -> pago.monto).reduce(BigDecimal.ZERO, BigDecimal::add)); }
+  private String monedaPago(PagoRegistroRequest request) {
+    String moneda = blank(request.moneda());
+    moneda = moneda == null ? "ARS" : moneda.toUpperCase(Locale.ROOT);
+    if (!Set.of("ARS", "USD").contains(moneda)) throw new BusinessException(400, "Moneda de pago inválida");
+    return moneda;
+  }
+  private String importeAuditado(Pago pago) { return ("USD".equals(pago.moneda) ? "US$ " : "") + pago.monto.toPlainString(); }
   private BigDecimal saldo(BigDecimal total, BigDecimal cobrado) { return money(total.subtract(cobrado)); }
   private PagoState estadoPago(BigDecimal total, BigDecimal cobrado) {
     if (cobrado.compareTo(total) > 0) throw new BusinessException(409, "El total no puede ser menor que lo cobrado");
     return cobrado.signum() == 0 ? PagoState.NO_PAGADO : cobrado.compareTo(total) == 0 ? PagoState.PAGADO : PagoState.PARCIAL;
   }
-  private void assertSinCobros(List<Pago> pagos, String message) { if (montoCobrado(pagos).signum() > 0) throw new BusinessException(409, message); }
+  private void assertSinCobros(List<Pago> pagos, String message) { if (montoCobrado(pagos, "ARS").signum() > 0 || montoCobrado(pagos, "USD").signum() > 0) throw new BusinessException(409, message); }
   private Pago nuevoPago(PagoRegistroRequest request, BigDecimal total, BigDecimal cobrado) {
     LocalDate fecha = request.fecha() == null ? today() : request.fecha();
     if (fecha.isAfter(today())) throw new BusinessException(422, "La fecha del pago no puede ser futura");
     BigDecimal monto = money(request.monto());
     if (monto.signum() <= 0) throw new BusinessException(422, "El monto debe ser mayor a cero");
     if (monto.compareTo(saldo(total, cobrado)) > 0) throw new BusinessException(422, "El monto supera el saldo pendiente");
-    Pago pago = new Pago(); pago.idempotencyKey = blank(request.idempotencyKey()); pago.monto = monto; pago.fecha = fecha; pago.medioPago = MedioPago.of(request.medioPago()); pago.creadoPor = actor();
+    Pago pago = new Pago(); pago.idempotencyKey = blank(request.idempotencyKey()); pago.monto = monto; pago.fecha = fecha; pago.medioPago = MedioPago.of(request.medioPago()); pago.moneda = monedaPago(request); pago.creadoPor = actor();
     return pago;
   }
   private Pago idempotentPayment(PagoRegistroRequest request, UUID fichaId, UUID repuestoId) {
@@ -1026,12 +1059,12 @@ PropietarioMoto o = propietarioActual(m.id);
     if (!sameFicha && !sameRepuesto) throw new BusinessException(409, "La clave de idempotencia ya fue utilizada en otro documento");
     LocalDate date = request.fecha() == null ? today() : request.fecha();
     MedioPago method = MedioPago.of(request.medioPago());
-    if (previous.monto == null || previous.monto.compareTo(money(request.monto())) != 0 || !Objects.equals(previous.fecha, date) || previous.medioPago != method) throw new BusinessException(409, "La clave de idempotencia ya fue utilizada con otros datos");
+    if (previous.monto == null || previous.monto.compareTo(money(request.monto())) != 0 || !Objects.equals(previous.fecha, date) || previous.medioPago != method || !previous.moneda.equals(monedaPago(request))) throw new BusinessException(409, "La clave de idempotencia ya fue utilizada con otros datos");
     return previous;
   }
   private Pago pagoDe(List<Pago> pagos, UUID pagoId) { return pagos.stream().filter(pago -> pago.id.equals(pagoId)).findFirst().orElseThrow(() -> new NotFoundException("El pago no existe")); }
   private void anularPago(Pago pago) { if (pago.anuladoAt != null) throw new BusinessException(409, "El pago ya fue anulado"); pago.anuladoAt = Instant.now(); pago.anuladoPor = actor(); }
-  private PagoResponse pago(Pago pago) { return new PagoResponse(pago.id, pago.monto, pago.fecha, pago.medioPago == null ? null : pago.medioPago.label(), pago.anuladoAt != null, pago.anuladoAt); }
+  private PagoResponse pago(Pago pago) { return new PagoResponse(pago.id, pago.monto, pago.fecha, pago.medioPago == null ? null : pago.medioPago.label(), pago.anuladoAt != null, pago.anuladoAt, pago.moneda); }
   private List<PagoResponse> pagos(List<Pago> pagos) { return pagos.stream().sorted(Comparator.comparing((Pago pago) -> pago.fecha, Comparator.reverseOrder()).thenComparing(pago -> pago.createdAt, Comparator.reverseOrder())).map(this::pago).toList(); }
 
   // ---------- Fotos ----------
@@ -1243,6 +1276,7 @@ PropietarioMoto o = propietarioActual(m.id);
     if (e.estado == RepuestoPedidoState.CANCELADO) throw new BusinessException(409, "No puede registrarse un pago en un pedido cancelado");
     Pago previous = idempotentPayment(r, null, e.id);
     if (previous != null) return pago(previous);
+    if (!"ARS".equals(monedaPago(r))) throw new BusinessException(422, "Los pedidos de repuestos se cobran en pesos");
     Pago pago = nuevoPago(r, e.total, montoCobrado(e.pagos)); pago.repuestoPedido = e; e.pagos.add(pago); db.persist(pago); recalcRepuestoPayment(e);
     audit("REPUESTOS", "PAGO", "Pago", pago.id, null, pago.monto.toPlainString(), r.idempotencyKey(), e.numero + " " + pago.monto.toPlainString()); return pago(pago);
   }
@@ -1444,7 +1478,7 @@ PropietarioMoto o = propietarioActual(m.id);
       for (Ficha ficha : fichas) {
         boolean actualizada = false;
         for (FichaTrabajo trabajo : ficha.trabajos) {
-          if (!trabajo.descripcion.equalsIgnoreCase(descripcionAnterior)) continue;
+          if (!trabajo.descripcion.equalsIgnoreCase(descripcionAnterior) || "USD".equals(trabajo.monedaOrigen)) continue;
           BigDecimal subtotal = money(precioNuevo.subtract(money(trabajo.descuento)));
           if (subtotal.signum() < 0) throw new BusinessException(409, "El nuevo precio es menor que el descuento aplicado en al menos una ficha");
           trabajo.precioAplicado = precioNuevo;
@@ -1581,7 +1615,7 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   private BigDecimal suma(String jpql, Map<String,Object> ps) { return money(db.one(jpql, BigDecimal.class, ps)); }
   private static final class BillingMonth {
-    BigDecimal fichas = BigDecimal.ZERO;
+    BigDecimal fichasUsd = BigDecimal.ZERO, fichas = BigDecimal.ZERO;
     BigDecimal repuestosCosto = BigDecimal.ZERO, repuestosVenta = BigDecimal.ZERO;
     BigDecimal accesoriosCosto = BigDecimal.ZERO, accesoriosVenta = BigDecimal.ZERO;
     BigDecimal sinFichaCosto = BigDecimal.ZERO, sinFichaVenta = BigDecimal.ZERO;
@@ -1592,6 +1626,7 @@ PropietarioMoto o = propietarioActual(m.id);
     for (Ficha f : db.all("select e from Ficha e where e.deletedAt is null and e.estado <> com.avianto.back.FichaState.CANCELADA", Ficha.class, Map.of())) {
       BillingMonth mes = acc.computeIfAbsent(mesDe(f.fechaIngreso, f.createdAt), k -> new BillingMonth());
       mes.fichas = mes.fichas.add(money(f.total));
+      mes.fichasUsd = mes.fichasUsd.add(money(f.totalUsd));
     }
     for (RepuestoPedido p : db.all("select e from RepuestoPedido e where e.deletedAt is null and e.estado <> com.avianto.back.RepuestoPedidoState.CANCELADO", RepuestoPedido.class, Map.of())) {
       boolean conFicha = p.ficha != null;
@@ -1616,7 +1651,7 @@ PropietarioMoto o = propietarioActual(m.id);
       return new BillingMonthResponse(e.getKey().toString(), money(m.fichas),
           money(m.repuestosCosto), money(m.repuestosVenta), money(m.repuestosVenta.subtract(m.repuestosCosto)),
           money(m.accesoriosCosto), money(m.accesoriosVenta), money(m.accesoriosVenta.subtract(m.accesoriosCosto)),
-          money(m.sinFichaVenta), money(m.sinFichaCosto));
+          money(m.sinFichaVenta), money(m.sinFichaCosto), money(m.fichasUsd));
     }).toList();
   }
   public DashboardResponse dashboard(LocalDate fechaDesde, LocalDate fechaHasta) {
@@ -1626,7 +1661,7 @@ PropietarioMoto o = propietarioActual(m.id);
     Map<String,Object> ps = Map.of("desde", desde, "hasta", hasta);
     String wFicha = " WHERE e.deletedAt IS NULL AND e.fechaIngreso BETWEEN :desde AND :hasta";
     long fichas = db.count("SELECT COUNT(e) FROM Ficha e" + wFicha, ps);
-    List<DashboardOrderResponse> recientes = db.list("SELECT e FROM Ficha e" + wFicha + " ORDER BY e.fechaIngreso DESC, e.createdAt DESC", Ficha.class, ps, 0, 12).stream().map(e -> new DashboardOrderResponse(e.id, e.numero, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.estado.label(), e.total, e.createdAt)).toList();
+    List<DashboardOrderResponse> recientes = db.list("SELECT e FROM Ficha e" + wFicha + " ORDER BY e.fechaIngreso DESC, e.createdAt DESC", Ficha.class, ps, 0, 12).stream().map(e -> new DashboardOrderResponse(e.id, e.numero, e.cliente.nombre, e.motovehiculo.marca.nombre + " " + e.motovehiculo.modelo, e.estado.label(), e.total, e.createdAt, e.totalUsd)).toList();
     return new DashboardResponse(desde, hasta, fichas, recientes);
   }
   public TallerResponse taller() {
@@ -1645,7 +1680,7 @@ PropietarioMoto o = propietarioActual(m.id);
   public DashboardFichasResponse dashboardFichas() {
     Map<FichaState, List<DashboardFichaResponse>> buckets = new EnumMap<>(FichaState.class);
     for (Ficha f : db.all("select f from Ficha f where f.deletedAt is null order by f.fechaIngreso desc nulls last, f.createdAt desc", Ficha.class, Map.of())) {
-      buckets.computeIfAbsent(f.estado, k -> new ArrayList<>()).add(new DashboardFichaResponse(f.id, f.numero, f.cliente.nombre, f.motovehiculo.marca.nombre + " " + f.motovehiculo.modelo, f.motovehiculo.patente, f.estado.label(), f.total, f.fechaIngreso, f.motovehiculo.id, f.motovehiculo.imagenActualizadaAt, f.motovehiculo.anio));
+      buckets.computeIfAbsent(f.estado, k -> new ArrayList<>()).add(new DashboardFichaResponse(f.id, f.numero, f.cliente.nombre, f.motovehiculo.marca.nombre + " " + f.motovehiculo.modelo, f.motovehiculo.patente, f.estado.label(), f.total, f.fechaIngreso, f.motovehiculo.id, f.motovehiculo.imagenActualizadaAt, f.motovehiculo.anio, f.totalUsd));
     }
     List<DashboardFichaEstadoResponse> estados = Arrays.stream(FichaState.values()).map(s -> new DashboardFichaEstadoResponse(s.label(), buckets.getOrDefault(s, List.of()))).toList();
     return new DashboardFichasResponse(estados);

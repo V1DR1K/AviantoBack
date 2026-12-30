@@ -204,7 +204,10 @@ final class FichaPdfRenderer {
   /** Subtotal, descuento global proporcional e IVA de una de las dos monedas. */
   private static void addAccountTotals(Document document, FichaResponse ficha, BigDecimal subtotal, boolean usd) throws Exception {
     BigDecimal base = subtotal.multiply(discountRatio(ficha)).setScale(2, RoundingMode.HALF_UP);
-    BigDecimal iva = ficha.iva() ? base.multiply(new BigDecimal("0.21")).setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+    // El total de cada moneda es el mismo sobre el que se cobra; el IVA es la diferencia con la base.
+    BigDecimal stored = usd ? ficha.totalUsd() : ficha.total();
+    BigDecimal iva = !ficha.iva() ? BigDecimal.ZERO
+        : ficha.cobroEnPesos() ? base.multiply(new BigDecimal("0.21")).setScale(2, RoundingMode.HALF_UP) : stored.subtract(base).max(BigDecimal.ZERO);
     PdfPTable totals = createTotalsTable();
     addTotalRow(totals, "Subtotal trabajos (descuentos unitarios aplicados)", usd ? foreignCurrency(subtotal) : currency(subtotal), false);
     if (subtotal.compareTo(base) > 0) {
@@ -237,6 +240,8 @@ final class FichaPdfRenderer {
         .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
         .toList();
     if (activos.stream().noneMatch(trabajo -> "USD".equals(trabajo.monedaOrigen()))) return null;
+    if (!ficha.cobroEnPesos()) return new CurrencyTotals(
+        ficha.total().add(totalRepuestos).setScale(2, RoundingMode.HALF_UP), ficha.totalUsd().setScale(2, RoundingMode.HALF_UP));
 
     BigDecimal pesos = BigDecimal.ZERO;
     BigDecimal dolares = BigDecimal.ZERO;

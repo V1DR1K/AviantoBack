@@ -224,6 +224,7 @@ public class ApiController {
         new Col("Estado","text",o->str(((FichaResponse)o).estado())),
         new Col("Pago","text",o->str(((FichaResponse)o).estadoPago())),
         new Col("Total","number",o->((FichaResponse)o).total().toPlainString()),
+        new Col("Total US$","number",o->((FichaResponse)o).totalUsd().toPlainString()),
         new Col("Trabajos","text",o->fichaTrabajos(((FichaResponse)o).trabajos())));
       default -> cols=List.of(
         new Col("Número","text",o->str(((RepuestoResponse)o).numero())),

@@ -834,14 +834,42 @@ class OperationalIntegrityTest {
     var recalc = ApiService.class.getDeclaredMethod("recalc", Ficha.class);
     recalc.setAccessible(true);
     recalc.invoke(api, ficha);
+    assertTrue(ficha.total.add(ficha.totalUsd).signum() > 0);
+    ficha.cobroEnPesos = true;
+    recalc.invoke(api, ficha);
     assertEquals(new BigDecimal("115433.77"), ficha.total);
+    assertEquals(new BigDecimal("0.00"), ficha.totalUsd);
+  }
+
+  @Test
+  void cadaMonedaSeCobraContraSuPropioSaldo() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.totalUsd = new BigDecimal("50.00");
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    ApiService servicio = spy(api);
+    doReturn(new AppUser()).when(servicio).actor();
+
+    assertThrows(BusinessException.class, () -> servicio.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("60.00"), null, null, null, "USD")));
+    assertEquals("USD", servicio.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("50.00"), null, null, null, "USD")).moneda());
+    assertEquals(PagoState.PARCIAL, ficha.estadoPago);
+    servicio.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("100.00"), null, null));
+    assertEquals(PagoState.PAGADO, ficha.estadoPago);
+  }
+
+  @Test
+  void unaFichaQueSeCobraEnPesosNoAceptaDolares() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.cobroEnPesos = true;
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+
+    assertThrows(BusinessException.class, () -> api.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("10.00"), null, null, null, "USD")));
   }
 
   @Test
   void fichaPdfSeparatesPesoAndDollarTotals() throws Exception {
     UUID fichaId = UUID.randomUUID();
     Motovehiculo moto = moto(UUID.randomUUID()); moto.patente = "AA123AA"; moto.modelo = "Wave";
-    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-2"; ficha.cliente = cliente(UUID.randomUUID()); ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = new BigDecimal("217800.00"); ficha.descuentoGlobal = new BigDecimal("20000.00"); ficha.iva = true;
+    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-2"; ficha.cliente = cliente(UUID.randomUUID()); ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = new BigDecimal("108900.00"); ficha.totalUsd = new BigDecimal("108.90"); ficha.descuentoGlobal = new BigDecimal("20000.00"); ficha.iva = true;
     FichaTrabajo pesos = new FichaTrabajo(); pesos.descripcion = "Service"; pesos.precioAplicado = new BigDecimal("100000.00"); pesos.descuento = BigDecimal.ZERO; pesos.precioOrigen = new BigDecimal("100000.00"); pesos.descuentoOrigen = BigDecimal.ZERO; pesos.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(pesos);
     FichaTrabajo dolares = new FichaTrabajo(); dolares.descripcion = "Kit importado"; dolares.monedaOrigen = "USD"; dolares.precioAplicado = new BigDecimal("100000.00"); dolares.descuento = BigDecimal.ZERO; dolares.precioOrigen = new BigDecimal("100.00"); dolares.descuentoOrigen = BigDecimal.ZERO; dolares.cotizacionUsd = new BigDecimal("1000"); dolares.referenciaCotizacion = "BLUE"; dolares.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(dolares);
     when(db.get(Ficha.class, fichaId)).thenReturn(ficha);

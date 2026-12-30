@@ -70,12 +70,13 @@ public final class ApiDtos {
   public record FichaRequest(@NotNull UUID clienteId, @NotNull UUID motoId, LocalDate fechaIngreso, LocalDate fechaEntregaEstimada, @PositiveOrZero Integer kilometrajeIngreso, LocalDate vencimiento, String observaciones, @NotNull @DecimalMin("0.00") BigDecimal descuentoGlobal, boolean iva, @Valid List<FichaTrabajoRequest> trabajos, String revision) {
     public FichaRequest(UUID clienteId, UUID motoId, LocalDate fechaIngreso, LocalDate fechaEntregaEstimada, Integer kilometrajeIngreso, LocalDate vencimiento, String observaciones, BigDecimal descuentoGlobal, boolean iva, List<FichaTrabajoRequest> trabajos) { this(clienteId, motoId, fechaIngreso, fechaEntregaEstimada, kilometrajeIngreso, vencimiento, observaciones, descuentoGlobal, iva, trabajos, null); }
   }
-  public record FichaResponse(UUID id, String numero, UUID clienteId, UUID motoId, String cliente, String moto, String patente, LocalDate vencimiento, LocalDate fechaIngreso, LocalDate fechaEntregaEstimada, LocalDate fechaEntregaReal, Integer kilometrajeIngreso, String observaciones, BigDecimal descuentoGlobal, boolean iva, String estado, String estadoPago, BigDecimal total, BigDecimal montoCobrado, BigDecimal saldoPendiente, Instant creadoEn, Instant fechaCierre, List<FichaTrabajoResponse> trabajos, List<PhotoResponse> fotos, boolean eliminada, String revision) {}
+  public record FichaResponse(UUID id, String numero, UUID clienteId, UUID motoId, String cliente, String moto, String patente, LocalDate vencimiento, LocalDate fechaIngreso, LocalDate fechaEntregaEstimada, LocalDate fechaEntregaReal, Integer kilometrajeIngreso, String observaciones, BigDecimal descuentoGlobal, boolean iva, String estado, String estadoPago, BigDecimal total, BigDecimal montoCobrado, BigDecimal saldoPendiente, Instant creadoEn, Instant fechaCierre, List<FichaTrabajoResponse> trabajos, List<PhotoResponse> fotos, boolean eliminada, String revision, BigDecimal totalUsd, BigDecimal montoCobradoUsd, BigDecimal saldoPendienteUsd, boolean cobroEnPesos) {}
   public record StateRequest(@NotBlank String estado) {}
-  public record PagoRegistroRequest(@NotNull @DecimalMin(value="0.01") @Digits(integer=12,fraction=2) BigDecimal monto, LocalDate fecha, String medioPago, @Size(max=120) String idempotencyKey) {
-    public PagoRegistroRequest(BigDecimal monto, LocalDate fecha, String medioPago) { this(monto, fecha, medioPago, null); }
+  public record PagoRegistroRequest(@NotNull @DecimalMin(value="0.01") @Digits(integer=12,fraction=2) BigDecimal monto, LocalDate fecha, String medioPago, @Size(max=120) String idempotencyKey, String moneda) {
+    public PagoRegistroRequest(BigDecimal monto, LocalDate fecha, String medioPago) { this(monto, fecha, medioPago, null, null); }
+    public PagoRegistroRequest(BigDecimal monto, LocalDate fecha, String medioPago, String idempotencyKey) { this(monto, fecha, medioPago, idempotencyKey, null); }
   }
-  public record PagoResponse(UUID id, BigDecimal monto, LocalDate fecha, String medioPago, boolean anulado, Instant anuladoAt) {}
+  public record PagoResponse(UUID id, BigDecimal monto, LocalDate fecha, String medioPago, boolean anulado, Instant anuladoAt, String moneda) {}
   public record PhotoRequest(@NotBlank String filename, @NotBlank String contentType, @NotBlank String base64, @Size(max=120) String idempotencyKey) {
     public PhotoRequest(String filename, String contentType, String base64) { this(filename, contentType, base64, null); }
   }
@@ -127,13 +128,13 @@ public final class ApiDtos {
   public record AutocompleteResponse(UUID id, String label, String secondary) {}
   public record AuditResponse(UUID id, Instant fecha, String usuario, String modulo, String accion, String descripcion, String entidad, UUID entidadId, String antes, String despues, String motivo, String correlationId) {}
   public record ReportResponse(String etiqueta, BigDecimal valor) {}
-  public record BillingMonthResponse(String mes, BigDecimal fichasTotal, BigDecimal repuestosCosto, BigDecimal repuestosVenta, BigDecimal repuestosGanancia, BigDecimal accesoriosCosto, BigDecimal accesoriosVenta, BigDecimal accesoriosGanancia, BigDecimal pedidosSinFichaVenta, BigDecimal pedidosSinFichaCosto) {}
-  public record DashboardOrderResponse(UUID id, String numero, String cliente, String moto, String estado, BigDecimal total, Instant createdAt) {}
+  public record BillingMonthResponse(String mes, BigDecimal fichasTotal, BigDecimal repuestosCosto, BigDecimal repuestosVenta, BigDecimal repuestosGanancia, BigDecimal accesoriosCosto, BigDecimal accesoriosVenta, BigDecimal accesoriosGanancia, BigDecimal pedidosSinFichaVenta, BigDecimal pedidosSinFichaCosto, BigDecimal fichasTotalUsd) {}
+  public record DashboardOrderResponse(UUID id, String numero, String cliente, String moto, String estado, BigDecimal total, Instant createdAt, BigDecimal totalUsd) {}
   public record DashboardResponse(LocalDate fechaDesde, LocalDate fechaHasta, long fichas, List<DashboardOrderResponse> recientes) {}
   public record TallerMotoResponse(UUID motoId, String patente, String moto, String cliente, Integer kilometraje, UUID fichaId, String fichaNumero, String estado, LocalDate fechaIngreso, Instant imagenActualizadaAt, Integer anio) {}
   public record TallerEstadoResponse(String estado, List<TallerMotoResponse> motos) {}
   public record TallerResponse(List<TallerEstadoResponse> estados) {}
-  public record DashboardFichaResponse(UUID id, String numero, String cliente, String moto, String patente, String estado, BigDecimal total, LocalDate fechaIngreso, UUID motoId, Instant imagenActualizadaAt, Integer anio) {}
+  public record DashboardFichaResponse(UUID id, String numero, String cliente, String moto, String patente, String estado, BigDecimal total, LocalDate fechaIngreso, UUID motoId, Instant imagenActualizadaAt, Integer anio, BigDecimal totalUsd) {}
   public record DashboardFichaEstadoResponse(String estado, List<DashboardFichaResponse> fichas) {}
   public record DashboardFichasResponse(List<DashboardFichaEstadoResponse> estados) {}
   public record VentaMotoResponse(UUID motoId, String patente, String moto, String cliente, Integer kilometraje, String estado, LocalDate fechaIngreso, Instant imagenActualizadaAt, Integer anio) {}
