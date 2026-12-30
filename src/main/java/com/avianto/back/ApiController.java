@@ -237,6 +237,8 @@ public class ApiController {
         new Col("Pago","text",o->str(((RepuestoResponse)o).estadoPago())),
         new Col("Total costo","number",o->((RepuestoResponse)o).totalCosto().toPlainString()),
         new Col("Total venta","number",o->((RepuestoResponse)o).totalVenta().toPlainString()),
+        new Col("Total costo USD","number",o->((RepuestoResponse)o).totalCostoUsd().toPlainString()),
+        new Col("Total venta USD","number",o->((RepuestoResponse)o).totalVentaUsd().toPlainString()),
         new Col("Ítems","text",o->repuestoItems(((RepuestoResponse)o).items())));
     }
      if (requestedColumns != null && !requestedColumns.isBlank()) {
