@@ -56,6 +56,15 @@ class AccountSecurityTest {
   }
 
   @Test
+  void laIpDeCloudflareSoloSeCreeSiVieneDeCloudflare() {
+    assertEquals("190.1.2.3", ClientIp.of("172.68.10.1", "190.1.2.3"));
+    assertEquals("190.1.2.3", ClientIp.of("2606:4700::1111", " 190.1.2.3 "));
+    assertEquals("8.8.8.8", ClientIp.of("8.8.8.8", "190.1.2.3"));
+    assertEquals("172.68.10.1", ClientIp.of("172.68.10.1", null));
+    assertEquals("desconocido", ClientIp.of("desconocido", "190.1.2.3"));
+  }
+
+  @Test
   void loginSeBloqueaTrasCincoFallosYSeLiberaSolo() {
     AtomicLong nanos = new AtomicLong();
     LoginThrottle throttle = new LoginThrottle(nanos::get);
