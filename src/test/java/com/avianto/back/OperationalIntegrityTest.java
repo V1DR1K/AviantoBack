@@ -822,6 +822,23 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void advancingAPedidoMovesEveryItemAndCompletesItWhenDelivered() {
+    Motovehiculo moto = moto(UUID.randomUUID());
+    Cliente cliente = cliente(UUID.randomUUID());
+    RepuestoPedido pedido = new RepuestoPedido(); pedido.id = UUID.randomUUID(); pedido.numero = "R-1"; pedido.motovehiculo = moto; pedido.cliente = cliente; pedido.total = BigDecimal.valueOf(100);
+    for (int i = 0; i < 2; i++) {
+      RepuestoPedidoItem item = new RepuestoPedidoItem(); item.id = UUID.randomUUID(); item.pedido = pedido; item.descripcion = "Ítem " + i; item.tipo = RepuestoCategoria.REPUESTO; item.subtotal = BigDecimal.valueOf(50); item.subtotalVenta = BigDecimal.valueOf(50); item.estado = RepuestoItemState.RECIBIDO;
+      pedido.items.add(item);
+    }
+    when(db.get(RepuestoPedido.class, pedido.id)).thenReturn(pedido);
+
+    api.repuestoItemsEstado(pedido.id, new ApiDtos.StateRequest("Entregado"));
+
+    assertTrue(pedido.items.stream().allMatch(item -> item.estado == RepuestoItemState.ENTREGADO));
+    assertEquals(RepuestoPedidoState.COMPLETADO, pedido.estado);
+  }
+
+  @Test
   void cancellingARepuestoItemRecalculatesThePedidoTotal() {
     Motovehiculo moto = moto(UUID.randomUUID());
     Cliente cliente = cliente(UUID.randomUUID());

@@ -1297,6 +1297,20 @@ PropietarioMoto o = propietarioActual(m.id);
     return repuesto(e);
   }
 
+  /** Avanza el pedido completo: todos los ítems que están en el paso anterior pasan al indicado. */
+  public RepuestoResponse repuestoItemsEstado(UUID id, StateRequest r) {
+    RepuestoPedido e = db.get(RepuestoPedido.class, id); assertRepuestoEditable(e);
+    RepuestoItemState next = RepuestoItemState.of(r.estado());
+    List<RepuestoPedidoItem> targets = next == RepuestoItemState.CANCELADO ? List.of() : e.items.stream().filter(x -> validRepuestoItemTransition(x.estado, next)).toList();
+    if (targets.isEmpty()) throw new BusinessException(422, "Transición de pedido inválida");
+    targets.forEach(x -> x.estado = next);
+    audit("REPUESTOS", "ESTADO ÍTEMS", e.numero + " -> " + next.label() + " (" + targets.size() + ")");
+    if (next == RepuestoItemState.ENTREGADO && e.estado == RepuestoPedidoState.EN_CURSO && e.items.stream().allMatch(x -> x.estado == RepuestoItemState.ENTREGADO || x.estado == RepuestoItemState.CANCELADO)) e.estado = RepuestoPedidoState.COMPLETADO;
+    recalcRepuesto(e);
+    recalcRepuestoPayment(e);
+    return repuesto(e);
+  }
+
   private void recalcRepuestoPayment(RepuestoPedido pedido) {
     pedido.estadoPago = estadoPago(pedido.total, montoCobrado(pedido.pagos));
   }
