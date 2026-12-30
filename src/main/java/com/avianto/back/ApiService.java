@@ -1021,8 +1021,7 @@ PropietarioMoto o = propietarioActual(m.id);
     BigDecimal dolares = montoCobrado(ficha.pagos, "USD");
     if (pesos.compareTo(ficha.total) > 0) throw new BusinessException(409, "El total en pesos no puede ser menor que lo cobrado en pesos");
     if (dolares.compareTo(ficha.totalUsd) > 0) throw new BusinessException(409, "El total en dólares no puede ser menor que lo cobrado en dólares");
-    ficha.estadoPago = pesos.signum() == 0 && dolares.signum() == 0 ? PagoState.NO_PAGADO
-        : pesos.compareTo(ficha.total) == 0 && dolares.compareTo(ficha.totalUsd) == 0 ? PagoState.PAGADO : PagoState.PARCIAL;
+    ficha.estadoPago = estadoPago(ficha.total, pesos, ficha.totalUsd, dolares);
   }
 
   private BigDecimal montoCobrado(List<Pago> pagos) { return montoCobrado(pagos, "ARS"); }
@@ -1035,9 +1034,12 @@ PropietarioMoto o = propietarioActual(m.id);
   }
   private String importeAuditado(Pago pago) { return ("USD".equals(pago.moneda) ? "US$ " : "") + pago.monto.toPlainString(); }
   private BigDecimal saldo(BigDecimal total, BigDecimal cobrado) { return money(total.subtract(cobrado)); }
-  private PagoState estadoPago(BigDecimal total, BigDecimal cobrado) {
-    if (cobrado.compareTo(total) > 0) throw new BusinessException(409, "El total no puede ser menor que lo cobrado");
-    return cobrado.signum() == 0 ? PagoState.NO_PAGADO : cobrado.compareTo(total) == 0 ? PagoState.PAGADO : PagoState.PARCIAL;
+  // Las dos cuentas (pesos y dólares) tienen que estar cubiertas para que el documento quede pagado.
+  private PagoState estadoPago(BigDecimal total, BigDecimal pesos, BigDecimal totalUsd, BigDecimal dolares) {
+    if (pesos.compareTo(total) > 0) throw new BusinessException(409, "El total en pesos no puede ser menor que lo cobrado en pesos");
+    if (dolares.compareTo(totalUsd) > 0) throw new BusinessException(409, "El total en dólares no puede ser menor que lo cobrado en dólares");
+    if (pesos.signum() == 0 && dolares.signum() == 0) return PagoState.NO_PAGADO;
+    return pesos.compareTo(total) == 0 && dolares.compareTo(totalUsd) == 0 ? PagoState.PAGADO : PagoState.PARCIAL;
   }
   private void assertSinCobros(List<Pago> pagos, String message) { if (montoCobrado(pagos, "ARS").signum() > 0 || montoCobrado(pagos, "USD").signum() > 0) throw new BusinessException(409, message); }
   private Pago nuevoPago(PagoRegistroRequest request, BigDecimal total, BigDecimal cobrado) {
@@ -1222,7 +1224,7 @@ PropietarioMoto o = propietarioActual(m.id);
       i.fichaTrabajo = db.get(FichaTrabajo.class, r.fichaTrabajoId());
       if (!i.fichaTrabajo.ficha.id.equals(e.ficha.id) || trabajoQuitadoSinVinculo(e, i.fichaTrabajo)) throw new BusinessException(422, "El trabajo no pertenece a una ficha válida del pedido");
     }
-    i.descripcion = r.descripcion().trim(); i.tipo = r.tipo(); i.cantidad = r.cantidad() == null ? BigDecimal.ONE : r.cantidad(); i.precio = money(r.precio());
+    i.descripcion = r.descripcion().trim(); i.tipo = r.tipo(); i.cantidad = r.cantidad() == null ? BigDecimal.ONE : r.cantidad(); i.precio = money(r.precio()); i.moneda = monedaItem(r.moneda(), "ARS");
     i.porcentajeGanancia = GANANCIA_REPUESTOS_PCT;
     fijarPrecios(i);
     i.estado = r.estado() == null || r.estado().isBlank() ? RepuestoItemState.PENDIENTE_DE_PEDIR : RepuestoItemState.of(r.estado());
@@ -1241,6 +1243,13 @@ PropietarioMoto o = propietarioActual(m.id);
     }
     old.stream().filter(x -> !retained.contains(x.id) && x.estado != RepuestoItemState.CANCELADO).forEach(x -> x.estado = RepuestoItemState.CANCELADO);
   }
+  // Sin moneda en la solicitud se conserva la del ítem (clientes anteriores a los pedidos en dólares).
+  private String monedaItem(String solicitada, String actual) {
+    String moneda = blank(solicitada);
+    moneda = moneda == null ? actual : moneda.toUpperCase(Locale.ROOT);
+    if (!Set.of("ARS", "USD").contains(moneda)) throw new BusinessException(400, "Moneda del ítem inválida");
+    return moneda;
+  }
   private void copyRepuestoItem(RepuestoPedidoItem item, RepuestoItemRequest r) {
     if (r.fichaTrabajoId() != null) {
       if (item.pedido.ficha == null) throw new BusinessException(422, "Un ítem con trabajo requiere una ficha asociada");
@@ -1250,17 +1259,18 @@ PropietarioMoto o = propietarioActual(m.id);
     } else item.fichaTrabajo = null;
     RepuestoItemState next = r.estado() == null || r.estado().isBlank() ? item.estado : RepuestoItemState.of(r.estado());
     if (next != item.estado && !validRepuestoItemTransition(item.estado, next)) throw new BusinessException(422, "Transición de ítem inválida");
-    item.descripcion = r.descripcion().trim(); item.tipo = r.tipo(); item.cantidad = r.cantidad() == null ? BigDecimal.ONE : r.cantidad(); item.precio = money(r.precio()); fijarPrecios(item); item.estado = next; item.observaciones = blank(r.observaciones());
+    item.descripcion = r.descripcion().trim(); item.tipo = r.tipo(); item.cantidad = r.cantidad() == null ? BigDecimal.ONE : r.cantidad(); item.precio = money(r.precio()); item.moneda = monedaItem(r.moneda(), item.moneda); fijarPrecios(item); item.estado = next; item.observaciones = blank(r.observaciones());
   }
   // Un pedido que ya tenía un ítem ligado al trabajo se puede seguir guardando aunque el trabajo se haya quitado de la ficha.
   private boolean trabajoQuitadoSinVinculo(RepuestoPedido pedido, FichaTrabajo trabajo) { return trabajo.estadoTrabajo == TrabajoState.CANCELADO && pedido.items.stream().noneMatch(x -> x.fichaTrabajo != null && x.fichaTrabajo.id.equals(trabajo.id)); }
   private boolean validRepuestoItemTransition(RepuestoItemState current, RepuestoItemState next) { return (current == RepuestoItemState.PENDIENTE_DE_PEDIR && (next == RepuestoItemState.PEDIDO || next == RepuestoItemState.CANCELADO)) || (current == RepuestoItemState.PEDIDO && (next == RepuestoItemState.RECIBIDO || next == RepuestoItemState.CANCELADO)) || (current == RepuestoItemState.RECIBIDO && (next == RepuestoItemState.ENTREGADO || next == RepuestoItemState.CANCELADO)); }
-  private void recalcRepuesto(RepuestoPedido e) { e.total = money(e.items.stream().filter(x -> x.estado != RepuestoItemState.CANCELADO).map(x -> x.subtotalVenta).reduce(BigDecimal.ZERO, BigDecimal::add)); }
+  private void recalcRepuesto(RepuestoPedido e) { e.total = totalPedido(e, "ARS", false); e.totalUsd = totalPedido(e, "USD", false); }
+  private BigDecimal totalPedido(RepuestoPedido e, String moneda, boolean costo) { return money(e.items.stream().filter(x -> x.estado != RepuestoItemState.CANCELADO && moneda.equals(x.moneda)).map(x -> costo ? x.subtotal : x.subtotalVenta).reduce(BigDecimal.ZERO, BigDecimal::add)); }
   private RepuestoResponse repuesto(RepuestoPedido e) {
-    List<RepuestoItemResponse> items = e.items.stream().map(i -> new RepuestoItemResponse(i.id, i.fichaTrabajo == null ? null : i.fichaTrabajo.id, i.descripcion, i.tipo, i.cantidad, i.precio, i.precioVenta, i.porcentajeGanancia, i.subtotal, i.subtotalVenta, i.estado.label(), i.observaciones)).toList();
-    BigDecimal totalCosto = money(e.items.stream().filter(x -> x.estado != RepuestoItemState.CANCELADO).map(x -> x.subtotal).reduce(BigDecimal.ZERO, BigDecimal::add));
-    BigDecimal cobrado = montoCobrado(e.pagos);
-    return new RepuestoResponse(e.id, e.numero, e.motovehiculo.id, e.motovehiculo.patente, e.cliente.id, e.cliente.nombre, e.ficha == null ? null : e.ficha.id, e.fecha, e.estado.label(), e.estadoPago.label(), totalCosto, e.total, cobrado, saldo(e.total, cobrado), e.proveedor, e.observaciones, items, e.createdAt);
+    List<RepuestoItemResponse> items = e.items.stream().map(i -> new RepuestoItemResponse(i.id, i.fichaTrabajo == null ? null : i.fichaTrabajo.id, i.descripcion, i.tipo, i.cantidad, i.precio, i.precioVenta, i.porcentajeGanancia, i.subtotal, i.subtotalVenta, i.estado.label(), i.observaciones, i.moneda)).toList();
+    BigDecimal cobrado = montoCobrado(e.pagos, "ARS");
+    BigDecimal cobradoUsd = montoCobrado(e.pagos, "USD");
+    return new RepuestoResponse(e.id, e.numero, e.motovehiculo.id, e.motovehiculo.patente, e.cliente.id, e.cliente.nombre, e.ficha == null ? null : e.ficha.id, e.fecha, e.estado.label(), e.estadoPago.label(), totalPedido(e, "ARS", true), e.total, cobrado, saldo(e.total, cobrado), e.proveedor, e.observaciones, items, e.createdAt, totalPedido(e, "USD", true), e.totalUsd, cobradoUsd, saldo(e.totalUsd, cobradoUsd));
   }
   public RepuestoResponse repuestoEstado(UUID id, StateRequest r) {
     RepuestoPedido e = db.get(RepuestoPedido.class, id); assertRepuestoEditable(e);
@@ -1276,8 +1286,8 @@ PropietarioMoto o = propietarioActual(m.id);
     if (e.estado == RepuestoPedidoState.CANCELADO) throw new BusinessException(409, "No puede registrarse un pago en un pedido cancelado");
     Pago previous = idempotentPayment(r, null, e.id);
     if (previous != null) return pago(previous);
-    if (!"ARS".equals(monedaPago(r))) throw new BusinessException(422, "Los pedidos de repuestos se cobran en pesos");
-    Pago pago = nuevoPago(r, e.total, montoCobrado(e.pagos)); pago.repuestoPedido = e; e.pagos.add(pago); db.persist(pago); recalcRepuestoPayment(e);
+    String moneda = monedaPago(r);
+    Pago pago = nuevoPago(r, "USD".equals(moneda) ? e.totalUsd : e.total, montoCobrado(e.pagos, moneda)); pago.repuestoPedido = e; e.pagos.add(pago); db.persist(pago); recalcRepuestoPayment(e);
     audit("REPUESTOS", "PAGO", "Pago", pago.id, null, pago.monto.toPlainString(), r.idempotencyKey(), e.numero + " " + pago.monto.toPlainString()); return pago(pago);
   }
   public PagoResponse anularRepuestoPago(UUID id, UUID pagoId) {
@@ -1312,7 +1322,7 @@ PropietarioMoto o = propietarioActual(m.id);
   }
 
   private void recalcRepuestoPayment(RepuestoPedido pedido) {
-    pedido.estadoPago = estadoPago(pedido.total, montoCobrado(pedido.pagos));
+    pedido.estadoPago = estadoPago(pedido.total, montoCobrado(pedido.pagos, "ARS"), pedido.totalUsd, montoCobrado(pedido.pagos, "USD"));
   }
   public RepuestoResponse updateRepuestoItem(UUID id, UUID itemId, RepuestoItemRequest r) {
     RepuestoPedido e = db.get(RepuestoPedido.class, id); assertRepuestoEditable(e);
@@ -1633,6 +1643,9 @@ PropietarioMoto o = propietarioActual(m.id);
     BigDecimal repuestosCosto = BigDecimal.ZERO, repuestosVenta = BigDecimal.ZERO;
     BigDecimal accesoriosCosto = BigDecimal.ZERO, accesoriosVenta = BigDecimal.ZERO;
     BigDecimal sinFichaCosto = BigDecimal.ZERO, sinFichaVenta = BigDecimal.ZERO;
+    BigDecimal repuestosCostoUsd = BigDecimal.ZERO, repuestosVentaUsd = BigDecimal.ZERO;
+    BigDecimal accesoriosCostoUsd = BigDecimal.ZERO, accesoriosVentaUsd = BigDecimal.ZERO;
+    BigDecimal sinFichaCostoUsd = BigDecimal.ZERO, sinFichaVentaUsd = BigDecimal.ZERO;
   }
   private static YearMonth mesDe(LocalDate fecha, Instant creado) { return YearMonth.from(fecha != null ? fecha : creado.atZone(ARGENTINA).toLocalDate()); }
   public List<BillingMonthResponse> billing() {
@@ -1648,7 +1661,18 @@ PropietarioMoto o = propietarioActual(m.id);
       BillingMonth mes = acc.computeIfAbsent(conFicha ? mesDe(p.ficha.fechaIngreso, p.ficha.createdAt) : mesDe(p.fecha, p.createdAt), k -> new BillingMonth());
       for (RepuestoPedidoItem i : p.items) {
         if (i.estado == RepuestoItemState.CANCELADO) continue;
-        if (!conFicha) {
+        if ("USD".equals(i.moneda)) {
+          if (!conFicha) {
+            mes.sinFichaCostoUsd = mes.sinFichaCostoUsd.add(i.subtotal);
+            mes.sinFichaVentaUsd = mes.sinFichaVentaUsd.add(i.subtotalVenta);
+          } else if (i.tipo == RepuestoCategoria.ACCESORIO) {
+            mes.accesoriosCostoUsd = mes.accesoriosCostoUsd.add(i.subtotal);
+            mes.accesoriosVentaUsd = mes.accesoriosVentaUsd.add(i.subtotalVenta);
+          } else {
+            mes.repuestosCostoUsd = mes.repuestosCostoUsd.add(i.subtotal);
+            mes.repuestosVentaUsd = mes.repuestosVentaUsd.add(i.subtotalVenta);
+          }
+        } else if (!conFicha) {
           mes.sinFichaCosto = mes.sinFichaCosto.add(i.subtotal);
           mes.sinFichaVenta = mes.sinFichaVenta.add(i.subtotalVenta);
         } else if (i.tipo == RepuestoCategoria.ACCESORIO) {
@@ -1665,7 +1689,8 @@ PropietarioMoto o = propietarioActual(m.id);
       return new BillingMonthResponse(e.getKey().toString(), money(m.fichas),
           money(m.repuestosCosto), money(m.repuestosVenta), money(m.repuestosVenta.subtract(m.repuestosCosto)),
           money(m.accesoriosCosto), money(m.accesoriosVenta), money(m.accesoriosVenta.subtract(m.accesoriosCosto)),
-          money(m.sinFichaVenta), money(m.sinFichaCosto), money(m.fichasUsd));
+          money(m.sinFichaVenta), money(m.sinFichaCosto), money(m.fichasUsd),
+          money(m.repuestosCostoUsd), money(m.repuestosVentaUsd), money(m.accesoriosCostoUsd), money(m.accesoriosVentaUsd), money(m.sinFichaVentaUsd), money(m.sinFichaCostoUsd));
     }).toList();
   }
   public DashboardResponse dashboard(LocalDate fechaDesde, LocalDate fechaHasta) {
