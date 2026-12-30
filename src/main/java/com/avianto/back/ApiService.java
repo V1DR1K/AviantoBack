@@ -397,14 +397,14 @@ public class ApiService {
   public PageResponse<VentaFichaResponse> ventaFichas(String q, UUID motoId, String estado, int page, int size, String sort, String dir) {
     Map<String,Object> ps = p();
     String where = " where e.deletedAt is null";
-    if (q != null && !q.isBlank()) { where += " and (" + SearchNormalizer.jpql("e.numero") + " like :q or " + SearchNormalizer.jpql("e.motovehiculo.patente") + " like :q or " + SearchNormalizer.jpql("coalesce(e.comprador.nombre,'')") + " like :q)"; ps.put("q", SearchNormalizer.likePattern(q)); }
+    if (q != null && !q.isBlank()) { where += " and (" + SearchNormalizer.jpql("e.numero") + " like :q or " + SearchNormalizer.jpql("e.motovehiculo.patente") + " like :q or " + SearchNormalizer.jpql("coalesce(c.nombre,'')") + " like :q)"; ps.put("q", SearchNormalizer.likePattern(q)); }
     if (motoId != null) { where += " and e.motovehiculo.id=:moto"; ps.put("moto", motoId); }
     if (estado != null && !estado.isBlank()) {
       if ("Cancelada".equals(estado)) where += " and e.canceladaAt is not null";
       else if ("Vendida".equals(estado)) where += " and e.finalizadaAt is not null";
       else { where += " and e.canceladaAt is null and e.finalizadaAt is null and e.motovehiculo.estadoOperativo=:estado"; ps.put("estado", MotoState.of(estado)); }
     }
-    return page("from VentaFicha e join e.motovehiculo", where, "from VentaFicha e", ps, page, size, sortable(sort, Set.of("numero", "createdAt", "updatedAt"), "createdAt"), dir, x -> ventaFicha((VentaFicha) x));
+    return page("from VentaFicha e join e.motovehiculo left join e.comprador c", where, "from VentaFicha e left join e.comprador c", ps, page, size, sortable(sort, Set.of("numero", "createdAt", "updatedAt"), "createdAt"), dir, x -> ventaFicha((VentaFicha) x));
   }
   public VentaFichaResponse ventaFicha(UUID id) { return ventaFicha(db.get(VentaFicha.class, id)); }
   public VentaFichaResponse sincronizarVentaChecklist(UUID fichaId) {
@@ -1510,6 +1510,8 @@ PropietarioMoto o = propietarioActual(m.id);
           trabajo.monedaOrigen = "ARS";
           trabajo.precioOrigen = precioNuevo;
           trabajo.descuentoOrigen = money(trabajo.descuento);
+          // Se conserva el importe del descuento, así que el porcentaje se ajusta al precio nuevo.
+          trabajo.descuentoPorcentaje = percentageFromDiscount(precioNuevo, money(trabajo.descuento));
           trabajo.cotizacionUsd = null;
           trabajo.referenciaCotizacion = null;
           trabajo.fechaCotizacion = null;
