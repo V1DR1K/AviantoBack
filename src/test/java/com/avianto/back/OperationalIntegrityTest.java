@@ -307,6 +307,16 @@ class OperationalIntegrityTest {
     assertEquals(LocalDate.of(2026, 9, 30), api.nextServices().get(0).proximaFecha());
   }
 
+  @Test
+  void nextServiceIsDueFromTheSameDay() {
+    UUID motoId = UUID.randomUUID();
+    Motovehiculo moto = moto(motoId);
+    moto.proximoServiceFecha = LocalDate.now(java.time.ZoneId.of("America/Argentina/Buenos_Aires"));
+    when(db.all(contains("Motovehiculo"), eq(Motovehiculo.class), anyMap())).thenReturn(List.of(moto));
+
+    assertEquals(true, api.nextServices().get(0).atrasadoFecha());
+  }
+
   private static Rol rolDeSistema(String codigo) {
     Rol rol = new Rol();
     rol.id = UUID.randomUUID(); rol.codigo = codigo; rol.nombre = codigo; rol.sistema = true;
@@ -602,6 +612,35 @@ class OperationalIntegrityTest {
   }
 
   @Test
+  void paymentIdempotencyRejectsTheSameKeyWithAnotherCurrency() {
+    Ficha ficha = fichaParaPago("500.00");
+    Pago existing = new Pago(); existing.id = UUID.randomUUID(); existing.ficha = ficha; existing.monto = new BigDecimal("200.00"); existing.fecha = LocalDate.now();
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    when(db.one(contains("idempotencyKey"), eq(Pago.class), anyMap())).thenReturn(existing);
+
+    assertThrows(BusinessException.class, () -> api.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("200.00"), existing.fecha, null, "payment-1", "USD")));
+    verify(db, never()).persist(isA(Pago.class));
+  }
+
+  @Test
+  void elDescuentoGlobalYElIvaSeRepartenEntreLasDosCuentas() throws Exception {
+    Ficha ficha = new Ficha();
+    FichaTrabajo pesos = new FichaTrabajo(); pesos.subtotal = new BigDecimal("25000.00");
+    FichaTrabajo dolares = new FichaTrabajo(); dolares.monedaOrigen = "USD"; dolares.precioOrigen = new BigDecimal("100.00"); dolares.descuentoOrigen = BigDecimal.ZERO; dolares.subtotal = new BigDecimal("100000.00");
+    ficha.trabajos.add(pesos);
+    ficha.trabajos.add(dolares);
+    ficha.descuentoGlobal = new BigDecimal("10000.00");
+    ficha.iva = true;
+    var recalc = ApiService.class.getDeclaredMethod("recalc", Ficha.class);
+    recalc.setAccessible(true);
+
+    recalc.invoke(api, ficha);
+
+    assertEquals(new BigDecimal("27830.00"), ficha.total);
+    assertEquals(new BigDecimal("111.32"), ficha.totalUsd);
+  }
+
+  @Test
   void paymentIdempotencyRejectsReuseAcrossDocuments() {
     Pago existing = new Pago(); existing.id = UUID.randomUUID(); existing.ficha = fichaParaPago("500.00");
     when(db.getForUpdate(eq(RepuestoPedido.class), any(UUID.class))).thenReturn(repuestoParaPago("500.00"));
@@ -834,14 +873,43 @@ class OperationalIntegrityTest {
     var recalc = ApiService.class.getDeclaredMethod("recalc", Ficha.class);
     recalc.setAccessible(true);
     recalc.invoke(api, ficha);
+    assertEquals(new BigDecimal("0.36"), ficha.total);
+    assertEquals(new BigDecimal("85.51"), ficha.totalUsd);
+    ficha.cobroEnPesos = true;
+    recalc.invoke(api, ficha);
     assertEquals(new BigDecimal("115433.77"), ficha.total);
+    assertEquals(new BigDecimal("0.00"), ficha.totalUsd);
+  }
+
+  @Test
+  void cadaMonedaSeCobraContraSuPropioSaldo() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.totalUsd = new BigDecimal("50.00");
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+    ApiService servicio = spy(api);
+    doReturn(new AppUser()).when(servicio).actor();
+
+    assertThrows(BusinessException.class, () -> servicio.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("60.00"), null, null, null, "USD")));
+    assertEquals("USD", servicio.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("50.00"), null, null, null, "USD")).moneda());
+    assertEquals(PagoState.PARCIAL, ficha.estadoPago);
+    servicio.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("100.00"), null, null));
+    assertEquals(PagoState.PAGADO, ficha.estadoPago);
+  }
+
+  @Test
+  void unaFichaQueSeCobraEnPesosNoAceptaDolares() {
+    Ficha ficha = fichaParaPago("100.00");
+    ficha.cobroEnPesos = true;
+    when(db.getForUpdate(Ficha.class, ficha.id)).thenReturn(ficha);
+
+    assertThrows(BusinessException.class, () -> api.registrarFichaPago(ficha.id, new ApiDtos.PagoRegistroRequest(new BigDecimal("10.00"), null, null, null, "USD")));
   }
 
   @Test
   void fichaPdfSeparatesPesoAndDollarTotals() throws Exception {
     UUID fichaId = UUID.randomUUID();
     Motovehiculo moto = moto(UUID.randomUUID()); moto.patente = "AA123AA"; moto.modelo = "Wave";
-    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-2"; ficha.cliente = cliente(UUID.randomUUID()); ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = new BigDecimal("217800.00"); ficha.descuentoGlobal = new BigDecimal("20000.00"); ficha.iva = true;
+    Ficha ficha = new Ficha(); ficha.id = fichaId; ficha.numero = "F-2"; ficha.cliente = cliente(UUID.randomUUID()); ficha.motovehiculo = moto; ficha.fechaIngreso = LocalDate.now(); ficha.total = new BigDecimal("108900.00"); ficha.totalUsd = new BigDecimal("108.90"); ficha.descuentoGlobal = new BigDecimal("20000.00"); ficha.iva = true;
     FichaTrabajo pesos = new FichaTrabajo(); pesos.descripcion = "Service"; pesos.precioAplicado = new BigDecimal("100000.00"); pesos.descuento = BigDecimal.ZERO; pesos.precioOrigen = new BigDecimal("100000.00"); pesos.descuentoOrigen = BigDecimal.ZERO; pesos.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(pesos);
     FichaTrabajo dolares = new FichaTrabajo(); dolares.descripcion = "Kit importado"; dolares.monedaOrigen = "USD"; dolares.precioAplicado = new BigDecimal("100000.00"); dolares.descuento = BigDecimal.ZERO; dolares.precioOrigen = new BigDecimal("100.00"); dolares.descuentoOrigen = BigDecimal.ZERO; dolares.cotizacionUsd = new BigDecimal("1000"); dolares.referenciaCotizacion = "BLUE"; dolares.subtotal = new BigDecimal("100000.00"); ficha.trabajos.add(dolares);
     when(db.get(Ficha.class, fichaId)).thenReturn(ficha);
@@ -850,9 +918,9 @@ class OperationalIntegrityTest {
 
     com.lowagie.text.pdf.PdfReader pdf = new com.lowagie.text.pdf.PdfReader(response.getBody());
     String content = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdf).getTextFromPage(1);
-    assertTrue(content.contains("Total en pesos"));
+    assertTrue(content.contains("Total a pagar en pesos"));
     assertTrue(content.contains("$ 108.900,00"));
-    assertTrue(content.contains("Total en dólares"));
+    assertTrue(content.contains("Total a pagar en dólares (aparte)"));
     assertTrue(content.contains("USD 108,90"));
     assertFalse(content.contains("CONVERTIDO"));
     assertFalse(content.contains("cotización"));

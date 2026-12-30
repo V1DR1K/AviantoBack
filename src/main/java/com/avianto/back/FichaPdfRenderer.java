@@ -102,6 +102,10 @@ final class FichaPdfRenderer {
       document.add(workTotals);
     } else {
       addAccountTotals(document, ficha, subtotalTrabajos, false);
+      List<FichaTrabajoResponse> enDolares = ficha.trabajos().stream().filter(FichaPdfRenderer::isUsd).toList();
+      addSectionHeading(document, "Trabajos y servicios en dólares");
+      addWorkTable(document, enDolares, true);
+      addAccountTotals(document, ficha, subtotal(enDolares, true), true);
     }
 
     addSectionHeading(document, "Pedidos de repuestos y accesorios vinculados");
@@ -144,13 +148,14 @@ final class FichaPdfRenderer {
     PdfPTable finalTotal = createPairedTotalsTable();
     CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos);
     if (porMoneda != null) {
-      List<FichaTrabajoResponse> enDolares = ficha.trabajos().stream().filter(FichaPdfRenderer::isUsd).toList();
-      addSectionHeading(document, "Trabajos y servicios en dólares");
-      addWorkTable(document, enDolares, true);
-      addAccountTotals(document, ficha, subtotal(enDolares, true), true);
       finalTotal = createTotalsTable();
-      addTotalRow(finalTotal, "Total en pesos", currency(porMoneda.pesos()), true);
-      addTotalRow(finalTotal, "Total en dólares", foreignCurrency(porMoneda.dolares()), true);
+      if (ficha.cobroEnPesos()) {
+        // Ficha anterior a los dos saldos: el importe que se cobra es uno solo, en pesos.
+        addTotalRow(finalTotal, "Total a pagar en pesos (incluye los trabajos en dólares)", currency(ficha.total().add(totalRepuestos)), true);
+      } else {
+        addTotalRow(finalTotal, "Total a pagar en pesos", currency(porMoneda.pesos()), true);
+        addTotalRow(finalTotal, "Total a pagar en dólares (aparte)", foreignCurrency(porMoneda.dolares()), true);
+      }
     } else {
       addPairedTotalRow(finalTotal, "Total repuestos vinculados", currency(totalRepuestos),
           "TOTAL PRESUPUESTO", currency(ficha.total().add(totalRepuestos)));
@@ -204,7 +209,10 @@ final class FichaPdfRenderer {
   /** Subtotal, descuento global proporcional e IVA de una de las dos monedas. */
   private static void addAccountTotals(Document document, FichaResponse ficha, BigDecimal subtotal, boolean usd) throws Exception {
     BigDecimal base = subtotal.multiply(discountRatio(ficha)).setScale(2, RoundingMode.HALF_UP);
-    BigDecimal iva = ficha.iva() ? base.multiply(new BigDecimal("0.21")).setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+    // El total de cada moneda es el mismo sobre el que se cobra; el IVA es la diferencia con la base.
+    BigDecimal stored = usd ? ficha.totalUsd() : ficha.total();
+    BigDecimal iva = !ficha.iva() ? BigDecimal.ZERO
+        : ficha.cobroEnPesos() ? base.multiply(new BigDecimal("0.21")).setScale(2, RoundingMode.HALF_UP) : stored.subtract(base).max(BigDecimal.ZERO);
     PdfPTable totals = createTotalsTable();
     addTotalRow(totals, "Subtotal trabajos (descuentos unitarios aplicados)", usd ? foreignCurrency(subtotal) : currency(subtotal), false);
     if (subtotal.compareTo(base) > 0) {
@@ -237,6 +245,8 @@ final class FichaPdfRenderer {
         .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
         .toList();
     if (activos.stream().noneMatch(trabajo -> "USD".equals(trabajo.monedaOrigen()))) return null;
+    if (!ficha.cobroEnPesos()) return new CurrencyTotals(
+        ficha.total().add(totalRepuestos).setScale(2, RoundingMode.HALF_UP), ficha.totalUsd().setScale(2, RoundingMode.HALF_UP));
 
     BigDecimal pesos = BigDecimal.ZERO;
     BigDecimal dolares = BigDecimal.ZERO;
