@@ -82,7 +82,8 @@ final class FichaPdfRenderer {
 
     boolean hayDolares = ficha.trabajos().stream().anyMatch(t -> isUsd(t) && !"Cancelado".equals(t.estadoTrabajo()));
     List<FichaTrabajoResponse> enPesos = hayDolares ? ficha.trabajos().stream().filter(t -> !isUsd(t)).toList() : ficha.trabajos();
-    addSectionHeading(document, hayDolares ? "Trabajos y servicios en pesos" : "Trabajos y servicios");
+    addSectionHeading(document, "Trabajos y servicios");
+    if (hayDolares) addCurrencyHeading(document, "En pesos");
     addWorkTable(document, enPesos, false);
 
     BigDecimal subtotalTrabajos = subtotal(enPesos, false);
@@ -103,7 +104,7 @@ final class FichaPdfRenderer {
     } else {
       addAccountTotals(document, ficha, subtotalTrabajos, false);
       List<FichaTrabajoResponse> enDolares = ficha.trabajos().stream().filter(FichaPdfRenderer::isUsd).toList();
-      addSectionHeading(document, "Trabajos y servicios en dólares");
+      addCurrencyHeading(document, "En dólares");
       addWorkTable(document, enDolares, true);
       addAccountTotals(document, ficha, subtotal(enDolares, true), true);
     }
@@ -148,6 +149,8 @@ final class FichaPdfRenderer {
     PdfPTable finalTotal = createPairedTotalsTable();
     CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos);
     if (porMoneda != null) {
+      addSectionHeading(document, "Totales de la ficha");
+      if (!ficha.cobroEnPesos()) document.add(new Paragraph("Son dos cuentas separadas: se pagan las dos, cada una en su moneda.", MUTED_FONT));
       finalTotal = createTotalsTable();
       if (ficha.cobroEnPesos()) {
         // Ficha anterior a los dos saldos: el importe que se cobra es uno solo, en pesos.
@@ -181,6 +184,13 @@ final class FichaPdfRenderer {
         .filter(trabajo -> !"Cancelado".equals(trabajo.estadoTrabajo()))
         .map(trabajo -> net(trabajo, usd))
         .reduce(BigDecimal.ZERO, BigDecimal::add);
+  }
+
+  private static void addCurrencyHeading(Document document, String title) throws Exception {
+    Paragraph heading = new Paragraph(title, new Font(Font.HELVETICA, 10, Font.BOLD, AVIANTO_BLUE));
+    heading.setSpacingBefore(6);
+    heading.setSpacingAfter(4);
+    document.add(heading);
   }
 
   private static void addWorkTable(Document document, List<FichaTrabajoResponse> lines, boolean usd) throws Exception {
