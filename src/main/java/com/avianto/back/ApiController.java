@@ -92,7 +92,7 @@ public class ApiController {
   @PostMapping("/fichas") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAuthority('PERM_fichas.crear')") public FichaResponse createFicha(@Valid @RequestBody FichaRequest r){return api.createFicha(r);}
   @GetMapping("/fichas/{id}") @PreAuthorize("hasAuthority('PERM_fichas.ver')") public FichaResponse ficha(@PathVariable UUID id){return api.ficha(id);}
   @PutMapping("/fichas/{id}") @PreAuthorize("hasAuthority('PERM_fichas.editar')") public FichaResponse updateFicha(@PathVariable UUID id,@Valid @RequestBody FichaRequest r){return api.updateFicha(id,r);}
-  @DeleteMapping("/fichas/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_fichas.eliminar')") public void fichaDelete(@PathVariable UUID id){api.deleteFicha(id);}
+  @DeleteMapping("/fichas/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_fichas.eliminar') and (#conservarPagos or (hasAuthority('PERM_pagos.anular') and hasAuthority('PERM_pedidos.eliminar')))") public void fichaDelete(@PathVariable UUID id,@RequestParam(defaultValue="true")boolean conservarPagos){api.deleteFicha(id,conservarPagos);}
   @PostMapping("/fichas/{id}/restaurar") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_fichas.eliminar')") public void fichaRestore(@PathVariable UUID id){api.restoreFicha(id);}
   @PatchMapping("/fichas/{id}/estado") @PreAuthorize("hasAuthority('PERM_fichas.estado')") public FichaResponse fichaState(@PathVariable UUID id,@Valid @RequestBody StateRequest r){return api.fichaState(id,r);}
   @PostMapping("/fichas/{id}/entregar") @PreAuthorize("hasAuthority('PERM_fichas.entregar')") public FichaResponse fichaEntrega(@PathVariable UUID id){return api.entregarFicha(id);}
@@ -129,6 +129,7 @@ public class ApiController {
   @GetMapping("/repuestos/{id}/pagos") @PreAuthorize("hasAuthority('PERM_pedidos.ver')") public List<PagoResponse> repuestoPagos(@PathVariable UUID id){return api.repuestoPagos(id);}
   @PostMapping("/repuestos/{id}/pagos") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasAuthority('PERM_pagos.registrar')") public PagoResponse repuestoPago(@PathVariable UUID id,@Valid @RequestBody PagoRegistroRequest r){return api.registrarRepuestoPago(id,r);}
   @PostMapping("/repuestos/{id}/pagos/{pagoId}/anular") @PreAuthorize("hasAuthority('PERM_pagos.anular')") public PagoResponse anularRepuestoPago(@PathVariable UUID id,@PathVariable UUID pagoId){return api.anularRepuestoPago(id,pagoId);}
+  @PatchMapping("/repuestos/{id}/items/estado") @PreAuthorize("hasAuthority('PERM_pedidos.estado')") public RepuestoResponse repuestoItemsState(@PathVariable UUID id,@Valid @RequestBody StateRequest r){return api.repuestoItemsEstado(id,r);}
   @PatchMapping("/repuestos/{id}/items/{itemId}/estado") @PreAuthorize("hasAuthority('PERM_pedidos.estado')") public RepuestoResponse repuestoItemState(@PathVariable UUID id,@PathVariable UUID itemId,@Valid @RequestBody StateRequest r){return api.repuestoItemEstado(id,itemId,r);}
   @PutMapping("/repuestos/{id}/items/{itemId}") @PreAuthorize("hasAuthority('PERM_pedidos.editar')") public RepuestoResponse updateRepuestoItem(@PathVariable UUID id,@PathVariable UUID itemId,@Valid @RequestBody RepuestoItemRequest r){return api.updateRepuestoItem(id,itemId,r);}
   @DeleteMapping("/repuestos/{id}/items/{itemId}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasAuthority('PERM_pedidos.editar')") public void repuestoItemDelete(@PathVariable UUID id,@PathVariable UUID itemId){api.deleteRepuestoItem(id,itemId);}
@@ -224,6 +225,7 @@ public class ApiController {
         new Col("Estado","text",o->str(((FichaResponse)o).estado())),
         new Col("Pago","text",o->str(((FichaResponse)o).estadoPago())),
         new Col("Total","number",o->((FichaResponse)o).total().toPlainString()),
+        new Col("Total US$","number",o->((FichaResponse)o).totalUsd().toPlainString()),
         new Col("Trabajos","text",o->fichaTrabajos(((FichaResponse)o).trabajos())));
       default -> cols=List.of(
         new Col("Número","text",o->str(((RepuestoResponse)o).numero())),
@@ -235,6 +237,8 @@ public class ApiController {
         new Col("Pago","text",o->str(((RepuestoResponse)o).estadoPago())),
         new Col("Total costo","number",o->((RepuestoResponse)o).totalCosto().toPlainString()),
         new Col("Total venta","number",o->((RepuestoResponse)o).totalVenta().toPlainString()),
+        new Col("Total costo USD","number",o->((RepuestoResponse)o).totalCostoUsd().toPlainString()),
+        new Col("Total venta USD","number",o->((RepuestoResponse)o).totalVentaUsd().toPlainString()),
         new Col("Ítems","text",o->repuestoItems(((RepuestoResponse)o).items())));
     }
      if (requestedColumns != null && !requestedColumns.isBlank()) {
@@ -246,12 +250,13 @@ public class ApiController {
       var sheet=wb.createSheet(name);
       var header=sheet.createRow(0);
       for(int c=0;c<cols.size();c++)header.createCell(c).setCellValue(cols.get(c).header());
+      var multiline=wb.createCellStyle(); multiline.setWrapText(true);
       for(int r=0;r<rows.size();r++){
         var row=sheet.createRow(r+1);
         for(int c=0;c<cols.size();c++){
           String v=cols.get(c).value().apply(rows.get(r));
           if("number".equals(cols.get(c).kind())){try{row.createCell(c).setCellValue(Double.parseDouble(v.replace(',','.')));}catch(Exception e){row.createCell(c).setCellValue(v);}}
-          else row.createCell(c).setCellValue(v);
+          else{var cell=row.createCell(c);cell.setCellValue(v);if(v.indexOf('\n')>=0)cell.setCellStyle(multiline);}
         }
       }
       for(int c=0;c<cols.size();c++)sheet.autoSizeColumn(c);
