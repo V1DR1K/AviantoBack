@@ -826,7 +826,7 @@ PropietarioMoto o = propietarioActual(m.id);
     e.trabajos.add(t);
   }
   private void copyTrabajo(FichaTrabajo t, FichaTrabajoRequest r, boolean existing) {
-    t.descripcion = r.descripcion().trim();
+    t.descripcion = capitalizeFirst(r.descripcion().trim());
     String moneda = blank(r.monedaOrigen());
     moneda = moneda == null ? "ARS" : moneda.toUpperCase(Locale.ROOT);
     if (!Set.of("ARS", "USD").contains(moneda)) throw new BusinessException(400, "Moneda de trabajo inválida");
@@ -1533,6 +1533,11 @@ PropietarioMoto o = propietarioActual(m.id);
     return new TrabajoCatalogoResponse(e.id, e.descripcion, e.precioBase, e.activo, e.createdAt, e.updatedAt, fichasActualizadas, trabajosActualizados);
   }
   public void deleteTrabajoCatalogo(UUID id) { TrabajoCatalogo e = db.get(TrabajoCatalogo.class, id); deleted(e); audit("Configuración", "ELIMINAR TRABAJO", e.descripcion); }
+  private static String capitalizeFirst(String text) {
+    if (text.isEmpty()) return text;
+    int first = text.codePointAt(0);
+    return new StringBuilder().appendCodePoint(Character.toUpperCase(first)).append(text.substring(Character.charCount(first))).toString();
+  }
   private void copy(TrabajoCatalogoRequest r, TrabajoCatalogo e) { e.descripcion = r.descripcion().trim(); e.precioBase = money(r.precioBase()); if (r.activo() != null) e.activo = r.activo(); }
   private TrabajoCatalogoResponse trabajo(TrabajoCatalogo e) { return new TrabajoCatalogoResponse(e.id, e.descripcion, e.precioBase, e.activo, e.createdAt, e.updatedAt); }
   public List<NamedResponse> brands(boolean includeDeleted) { return db.all("select e from MarcaMoto e where 1=1" + active(includeDeleted) + " order by e.nombre", MarcaMoto.class, Map.of()).stream().map(b -> new NamedResponse(b.id, b.nombre, b.activo, b.createdAt, b.updatedAt)).toList(); }
