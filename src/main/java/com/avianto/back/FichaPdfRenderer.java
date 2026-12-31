@@ -50,7 +50,9 @@ final class FichaPdfRenderer {
   private static final Color WHITE = Color.WHITE;
   private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
   private static final Font TITLE = new Font(Font.HELVETICA, 20, Font.BOLD, AVIANTO_BLUE);
-  private static final Font SECTION = new Font(Font.HELVETICA, 11, Font.BOLD, AVIANTO_BLUE);
+  private static final Font SECTION = new Font(Font.HELVETICA, 14, Font.BOLD, AVIANTO_BLUE);
+  private static final Font CURRENCY = new Font(Font.HELVETICA, 10, Font.NORMAL, AVIANTO_BLUE);
+  private static final float[] WORK_WIDTHS = {3.1f, 1.1f, 1.05f, 1.2f, 1.15f};
   private static final Font BODY = new Font(Font.HELVETICA, 9, Font.NORMAL, INK);
   private static final Font MUTED_FONT = new Font(Font.HELVETICA, 8, Font.NORMAL, MUTED);
   private static final Font FIELD_LABEL = new Font(Font.HELVETICA, 7, Font.NORMAL, MUTED);
@@ -59,11 +61,13 @@ final class FichaPdfRenderer {
   private static final Font FOOTER_BRAND = new Font(Font.HELVETICA, 12, Font.BOLD, AVIANTO_BLUE);
   private static final Font PAGE_NUMBER = new Font(Font.HELVETICA, 8, Font.NORMAL, MUTED);
 
+  private static final float SIDE_MARGIN = 42;
+
   private FichaPdfRenderer() {}
 
   static byte[] render(FichaResponse ficha, List<RepuestoResponse> repuestos) throws Exception {
     ByteArrayOutputStream output = new ByteArrayOutputStream();
-    Document document = new Document(PageSize.A4, 42, 42, 34, 46);
+    Document document = new Document(PageSize.A4, SIDE_MARGIN, SIDE_MARGIN, 28, 46);
     PdfWriter writer = PdfWriter.getInstance(document, output);
     writer.setPageEvent(new BrandPageEvent(loadAsset("/brand/avianto-isotipo.png")));
     document.open();
@@ -154,8 +158,6 @@ final class FichaPdfRenderer {
     PdfPTable finalTotal = createPairedTotalsTable();
     CurrencyTotals porMoneda = currencyTotals(ficha, totalRepuestos, totalRepuestosUsd);
     if (porMoneda != null) {
-      addSectionHeading(document, "Totales de la ficha");
-      if (!ficha.cobroEnPesos()) document.add(new Paragraph("Son dos cuentas separadas: se pagan las dos, cada una en su moneda.", MUTED_FONT));
       finalTotal = createTotalsTable();
       if (ficha.cobroEnPesos()) {
         // Ficha anterior a los dos saldos: el importe que se cobra es uno solo, en pesos.
@@ -170,7 +172,8 @@ final class FichaPdfRenderer {
           "TOTAL PRESUPUESTO", currency(ficha.total().add(totalRepuestos)));
     }
     finalTotal.setSpacingBefore(8);
-    document.add(finalTotal);
+    if (porMoneda == null) document.add(finalTotal);
+    else addTotalsSection(document, finalTotal, !ficha.cobroEnPesos());
 
     document.close();
     return output.toByteArray();
@@ -193,7 +196,7 @@ final class FichaPdfRenderer {
   }
 
   private static void addCurrencyHeading(Document document, String title) throws Exception {
-    Paragraph heading = new Paragraph(title, new Font(Font.HELVETICA, 10, Font.BOLD, AVIANTO_BLUE));
+    Paragraph heading = new Paragraph(title, CURRENCY);
     heading.setSpacingBefore(6);
     heading.setSpacingAfter(4);
     document.add(heading);
@@ -204,7 +207,7 @@ final class FichaPdfRenderer {
       document.add(new Paragraph("No hay trabajos en esta moneda.", MUTED_FONT));
       return;
     }
-    PdfPTable trabajos = createTable(new float[] {3.1f, 1.1f, 1.05f, 1.2f, 1.15f},
+    PdfPTable trabajos = createTable(WORK_WIDTHS,
         "Descripción", "Estado", "Precio", "Desc. unit.", "Subtotal");
     int workRow = 0;
     for (FichaTrabajoResponse trabajo : lines) {
@@ -286,19 +289,19 @@ final class FichaPdfRenderer {
 
   private static void addBrandHeader(Document document) throws Exception {
     Image lockup = Image.getInstance(loadAsset("/brand/avianto-lockup.png"));
-    lockup.scaleToFit(238, 50);
+    lockup.scaleToFit(200, 42);
     lockup.setAlignment(Image.ALIGN_CENTER);
     lockup.setSpacingAfter(3);
     document.add(lockup);
 
     Paragraph descriptor = new Paragraph("Mecánica integral de motos", MUTED_FONT);
     descriptor.setAlignment(Element.ALIGN_CENTER);
-    descriptor.setSpacingAfter(10);
+    descriptor.setSpacingAfter(6);
     document.add(descriptor);
 
     PdfPTable brandRule = new PdfPTable(new float[] {8, 1});
     brandRule.setWidthPercentage(100);
-    brandRule.setSpacingAfter(13);
+    brandRule.setSpacingAfter(8);
     addRuleCell(brandRule, AVIANTO_BLUE);
     addRuleCell(brandRule, AVIANTO_RED);
     document.add(brandRule);
@@ -336,9 +339,28 @@ final class FichaPdfRenderer {
     document.add(details);
   }
 
+  /** El título y sus totales pasan juntos a la hoja siguiente: un saldo nunca queda solo. */
+  private static void addTotalsSection(Document document, PdfPTable totals, boolean separateAccounts) throws DocumentException {
+    PdfPCell cell = new PdfPCell();
+    cell.setBorder(Rectangle.NO_BORDER);
+    cell.setPadding(0);
+    Paragraph heading = new Paragraph("Totales de la ficha", SECTION);
+    heading.setSpacingAfter(5);
+    cell.addElement(heading);
+    if (separateAccounts) cell.addElement(new Paragraph("Son dos cuentas separadas: se pagan las dos, cada una en su moneda.", MUTED_FONT));
+    totals.setWidthPercentage(100);
+    cell.addElement(totals);
+    PdfPTable section = new PdfPTable(1);
+    section.setWidthPercentage(100);
+    section.setSpacingBefore(7);
+    section.setKeepTogether(true);
+    section.addCell(cell);
+    document.add(section);
+  }
+
   private static void addSectionHeading(Document document, String title) throws DocumentException {
     Paragraph heading = new Paragraph(title, SECTION);
-    heading.setSpacingBefore(9);
+    heading.setSpacingBefore(7);
     heading.setSpacingAfter(5);
     document.add(heading);
   }
@@ -362,7 +384,8 @@ final class FichaPdfRenderer {
   }
 
   private static PdfPTable createTotalsTable() throws DocumentException {
-    PdfPTable table = new PdfPTable(new float[] {3, 1});
+    // Mismas columnas que la tabla de trabajos, para que los importes queden alineados con «Subtotal».
+    PdfPTable table = new PdfPTable(WORK_WIDTHS);
     table.setWidthPercentage(100);
     table.setHorizontalAlignment(Element.ALIGN_LEFT);
     table.setSpacingBefore(3);
@@ -390,9 +413,21 @@ final class FichaPdfRenderer {
       cell.setBorderColor(emphasized ? AVIANTO_BLUE : GRID);
       cell.setPadding(7);
     }
-    valueCell.setHorizontalAlignment(Element.ALIGN_RIGHT);
+    labelCell.setColspan(3);
+    // El importe ocupa «Desc. unit.» y «Subtotal», y arranca donde arranca la columna «Subtotal».
+    valueCell.setColspan(2);
+    valueCell.setPaddingLeft(columnWidth(3) + 5);
+    valueCell.setPaddingRight(2);
+    valueCell.setNoWrap(true);
     table.addCell(labelCell);
     table.addCell(valueCell);
+  }
+
+  /** Ancho en puntos de una columna de la tabla de trabajos, que ocupa todo el ancho útil. */
+  private static float columnWidth(int column) {
+    float total = 0;
+    for (float width : WORK_WIDTHS) total += width;
+    return (PageSize.A4.getWidth() - 2 * SIDE_MARGIN) * WORK_WIDTHS[column] / total;
   }
 
   private static void addPairedTotalRow(
@@ -538,29 +573,9 @@ final class FichaPdfRenderer {
     }
 
     @Override
-    public void onStartPage(PdfWriter writer, Document document) {
-      try {
-        Image watermark = Image.getInstance(watermarkBytes);
-        watermark.scaleToFit(260, 140);
-        watermark.setAbsolutePosition(
-            (writer.getPageSize().getWidth() - watermark.getScaledWidth()) / 2,
-            (writer.getPageSize().getHeight() - watermark.getScaledHeight()) / 2);
-        PdfContentByte under = writer.getDirectContentUnder();
-        PdfGState state = new PdfGState();
-        state.setFillOpacity(0.075f);
-        state.setStrokeOpacity(0.075f);
-        under.saveState();
-        under.setGState(state);
-        under.addImage(watermark);
-        under.restoreState();
-      } catch (Exception exception) {
-        throw new ExceptionConverter(exception);
-      }
-    }
-
-    @Override
     public void onEndPage(PdfWriter writer, Document document) {
       PdfContentByte canvas = writer.getDirectContent();
+      addWatermark(canvas, writer, document);
       canvas.saveState();
       canvas.setLineWidth(.7f);
       canvas.setColorStroke(GRID);
@@ -578,6 +593,26 @@ final class FichaPdfRenderer {
       ColumnText.showTextAligned(canvas, Element.ALIGN_RIGHT,
           new Phrase("Página " + writer.getPageNumber(), PAGE_NUMBER), document.right(), 18, 0);
       canvas.restoreState();
+    }
+
+    /** Va por encima del contenido, muy transparente: debajo la tapaban los fondos de las tablas. */
+    private void addWatermark(PdfContentByte canvas, PdfWriter writer, Document document) {
+      try {
+        Image watermark = Image.getInstance(watermarkBytes);
+        watermark.scaleToFit(document.right() - document.left(), 400);
+        watermark.setAbsolutePosition(
+            (writer.getPageSize().getWidth() - watermark.getScaledWidth()) / 2,
+            (writer.getPageSize().getHeight() - watermark.getScaledHeight()) / 2);
+        PdfGState state = new PdfGState();
+        state.setFillOpacity(0.06f);
+        state.setStrokeOpacity(0.06f);
+        canvas.saveState();
+        canvas.setGState(state);
+        canvas.addImage(watermark);
+        canvas.restoreState();
+      } catch (Exception exception) {
+        throw new ExceptionConverter(exception);
+      }
     }
   }
 }
